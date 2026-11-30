@@ -30,14 +30,15 @@ bonus: false, excluded: false, score: scoreOf(v), shown: shownOf(v) }));
 return items;
 };
 /* Which part an item belongs to: a part id, '' (deliberately not counted), or null (nothing claims it).
-Order: explicit assignment, then gradebook category, then name pattern. */
+Order: explicit assignment, then gradebook category, then name text.
+match is plain text, never a pattern: alternatives separated by |, each found anywhere in the item name. */
 const partOf = (scheme, item) => {
 const a = scheme.assign && scheme.assign[item.id];
 if (a !== undefined) return scheme.parts.some((p) => p.id === a) ? a : '';
 for (const p of scheme.parts) if (item.catId && p.cats && p.cats.indexOf(item.catId) !== -1) return p.id;
+const name = item.name.toLowerCase();
 for (const p of scheme.parts) {
-if (!p.match) continue;
-try { if (new RegExp(p.match, 'i').test(item.name)) return p.id; } catch (_) { /* bad pattern */ }
+if (p.match && p.match.toLowerCase().split('|').some((t) => t.trim() && name.indexOf(t.trim()) !== -1)) return p.id;
 }
 if (scheme.unit === 'pts' && /extra\s*credit|bonus/i.test(item.name)) return '__extra';
 return null;
@@ -185,7 +186,8 @@ return { STD, scoreOf, buildItems, partOf, autoScheme, compute, validate, format
 if (typeof module !== 'undefined') module.exports = DawgEngine;
 /* Dawgboard interface. Bundled after engine.js inside one function by build.py.
 Runs in a signed-in Brightspace (eLC) tab. Reads only; nothing leaves the browser. */
-const VERSION = '2.1.1';
+const VERSION = '2.2.0';
+const CHANNEL = 'stable';
 const ROOT_ID = 'dawgboard-root';
 const existing = document.getElementById(ROOT_ID);
 if (existing) { if (existing.__close) existing.__close(); else existing.remove(); return; }
@@ -200,6 +202,7 @@ const PDFJS = 'https://s.brightspace.com/lib/pdf.js/4.10.38/legacy/build/';
 const KEY = 'dawgboard:v1';
 const GPA = { 'A': 4.0, 'A-': 3.7, 'B+': 3.3, 'B': 3.0, 'B-': 2.7, 'C+': 2.3, 'C': 2.0, 'C-': 1.7, 'D': 1.0, 'F': 0.0 };
 const DEFAULT_CREDITS = 3;
+const isLetter = (l) => Object.prototype.hasOwnProperty.call(GPA, l);
 const CSS = `
 :host { all: initial; }
 * { box-sizing: border-box; }
@@ -315,8 +318,13 @@ el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
 }
 return el;
 };
+const readOnly = (path, accept) => {
+const u = new URL(path, location.origin);
+if (u.origin !== location.origin || !/^\/(d2l\/api|content)\//.test(u.pathname)) throw new Error('Blocked request.');
+return fetch(u.href, { method: 'GET', credentials: 'include', headers: accept ? { Accept: accept } : {} });
+};
 const api = async (path) => {
-const r = await fetch(path, { credentials: 'include', headers: { Accept: 'application/json' } });
+const r = await readOnly(path, 'application/json');
 if (!r.ok) { const e = new Error('HTTP ' + r.status); e.status = r.status; throw e; }
 return r.json();
 };
@@ -333,6 +341,7 @@ return d;
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(store)); } catch (_) { /* storage blocked */ } };
 let data = null;          /* { courses, events, now } */
 let editing = null;       /* { c, draft, box, msg } while the weights editor is open */
+let settings = null;      /* { box, msg } while backup and restore is open */
 const openCards = new Set();
 const whatIf = {};
 const courseLabel = (name) => {
@@ -467,7 +476,7 @@ if (!url || url.indexOf('/content/') !== 0) throw new Error('No syllabus file fo
 let safe = url;
 try { safe = encodeURI(decodeURI(url)); } catch (_) { safe = encodeURI(url); }
 const ext = (url.split('?')[0].split('.').pop() || '').toLowerCase();
-const res = await fetch(safe, { credentials: 'include' });
+const res = await readOnly(safe);
 if (!res.ok) throw new Error('Could not open the syllabus file.');
 let text;
 if (ext === 'pdf') {
@@ -558,7 +567,7 @@ const courseCard = (c) => {
 const scheme = schemeFor(c);
 const skip = store.skip[c.id] || [];
 const r = E.compute(scheme, c.items, { skip, whatIf: whatIf[c.id] });
-c.letter = c.posted in GPA ? c.posted : r.pct == null ? '' : (r.projected ? r.projected.letter : r.letter);
+c.letter = isLetter(c.posted) ? c.posted : r.pct == null ? '' : (r.projected ? r.projected.letter : r.letter);
 const unit = r.unit === 'pts' ? ' pts' : '%';
 const auto = scheme.source === 'auto';
 const toggleSkip = (id) => {
@@ -619,12 +628,12 @@ const gpaCard = (courses) => {
 const again = () => { save(); render(); };
 const credits = (v) => { const n = parseFloat(v); return isFinite(n) && n >= 0 ? n : DEFAULT_CREDITS; };
 let points = 0, hours = 0, counted = 0;
-const add = (letter, cr) => { if (letter in GPA && cr > 0) { points += GPA[letter] * cr; hours += cr; counted++; } };
+const add = (letter, cr) => { if (isLetter(letter) && cr > 0) { points += GPA[letter] * cr; hours += cr; counted++; } };
 const rows = courses.map((c) => {
 const cr = store.credits[c.id] == null ? DEFAULT_CREDITS : store.credits[c.id];
 add(c.letter, cr);
 return h('div', { class: 'item' }, h('span', { class: 'n' }, c.code),
-h('span', { class: 'v' }, c.letter in GPA ? [c.letter, h('b', null, GPA[c.letter].toFixed(1))] : 'No grade yet',
+h('span', { class: 'v' }, isLetter(c.letter) ? [c.letter, h('b', null, GPA[c.letter].toFixed(1))] : 'No grade yet',
 h('input', { class: 'cr', type: 'number', min: '0', max: '12', step: '0.5', value: String(cr), title: 'Credit hours',
 'aria-label': 'Credit hours for ' + c.code, onchange: (e) => { store.credits[c.id] = credits(e.target.value); again(); } })));
 });
@@ -655,6 +664,7 @@ details.addEventListener('toggle', () => { if (details.open) openCards.add('gpa'
 return h('div', { class: 'card gpa' }, details);
 };
 const render = () => {
+if (settings) return renderSettings();
 if (editing) return renderEditor();
 const { courses, events, now } = data;
 const overdue = events.filter((e) => e.checked && !e.done && e.when < now && !store.hidden[e.key]);
@@ -685,7 +695,9 @@ const cards = courses.map(courseCard);
 grades.append(gpaCard(courses), ...cards);
 grades.append(
 h('p', { class: 'note' }, 'Standing counts graded work only. "Syllabus" uses weights you saved; "Estimate" adds up the gradebook and can differ from your official grade.'),
-h('p', { class: 'note' }, 'Dawgboard ' + VERSION + '. Not affiliated with UGA or D2L. Your data stays in this browser.'));
+h('p', { class: 'note' }, 'Dawgboard ' + VERSION + (CHANNEL === 'beta' ? ' beta' : '') + '. Not affiliated with UGA or D2L. Your data stays in this browser.'),
+h('div', { class: 'tools', style: 'padding-left:16px' },
+h('button', { type: 'button', onclick: () => { settings = { box: '', msg: '' }; render(); } }, 'Back up or restore settings')));
 body.replaceChildren(h('div', { class: 'grid' }, upcoming, grades));
 };
 const openEditor = (c) => {
@@ -791,8 +803,64 @@ h('h3', null, 'Gradebook items'),
 h('div', { class: 'card pad' },
 c.items.length ? c.items.map(itemRow) : h('p', { style: 'margin:0' }, 'This course has no gradebook items yet.'))))));
 };
+/* Accepts a full backup, one exported course, or a plain { courseId: weights } bundle.
+Everything is validated first, so a bad paste changes nothing. */
+const applyBackup = (obj) => {
+const isId = (k) => /^\d+$/.test(k);
+let schemes, rest = null;
+if (obj && obj.backup && typeof obj.backup === 'object') { rest = obj.backup; schemes = rest.schemes || {}; }
+else if (obj && obj.scheme && isId(String(obj.courseId))) schemes = { [obj.courseId]: obj.scheme };
+else if (obj && typeof obj === 'object' && Object.keys(obj).length && Object.keys(obj).every(isId)) schemes = obj;
+else throw new Error('That text is not a Dawgboard backup.');
+const clean = {};
+Object.keys(schemes).filter(isId).slice(0, 60).forEach((id) => { clean[id] = E.validate(schemes[id]); });
+Object.assign(store.schemes, clean);
+if (rest) {
+Object.keys(rest.skip || {}).filter(isId).forEach((id) => { if (Array.isArray(rest.skip[id])) store.skip[id] = rest.skip[id].slice(0, 200).map(String); });
+Object.keys(rest.hidden || {}).slice(0, 500).forEach((k) => { store.hidden[String(k).slice(0, 200)] = 1; });
+Object.keys(rest.credits || {}).filter(isId).forEach((id) => { const v = Number(rest.credits[id]); if (isFinite(v) && v >= 0 && v <= 12) store.credits[id] = v; });
+if (Array.isArray(rest.extra)) {
+store.extra = rest.extra.slice(0, 12).filter((x) => x && isLetter(x.letter)).map((x) => ({
+name: String(x.name || 'Other course').slice(0, 40), letter: x.letter, credits: Math.min(12, Math.max(0, Number(x.credits) || 0)) }));
+}
+}
+return Object.keys(clean).length;
+};
+const renderSettings = () => {
+const st = settings;
+summary.textContent = 'Back up or restore your settings';
+const redraw = (msg) => { st.msg = msg || ''; renderSettings(); };
+const box = h('textarea', { 'aria-label': 'Backup text', placeholder: 'Paste a backup, or weights from a classmate, here.',
+oninput: (e) => { st.box = e.target.value; } });
+box.value = st.box;
+const restore = () => {
+try {
+const a = st.box.indexOf('{'), b = st.box.lastIndexOf('}');
+if (a < 0 || b <= a) throw new Error('Nothing to restore in the box.');
+const n = applyBackup(JSON.parse(st.box.slice(a, b + 1)));
+save();
+redraw('Restored. Weights loaded for ' + n + (n === 1 ? ' course.' : ' courses.'));
+} catch (e) { redraw(e instanceof SyntaxError ? 'That text is not a Dawgboard backup.' : e.message); }
+};
+const copy = async () => {
+try { await navigator.clipboard.writeText(st.box); redraw('Copied.'); }
+catch (_) { box.focus(); box.select(); redraw('Press Cmd+C to copy.'); }
+};
+body.replaceChildren(h('div', null,
+h('div', { class: 'top', style: 'margin-bottom:16px' },
+h('h2', { style: 'margin:0' }, 'Settings backup'),
+h('div', { class: 'actions' }, h('button', { type: 'button', class: 'primary', onclick: () => { settings = null; render(); } }, 'Done'))),
+h('div', { class: 'card pad' },
+h('p', null, 'Your syllabus weights, excluded grades, hidden items and credit hours live in this browser only. A backup lets you move them to another computer or keep a copy. It holds settings, not your grades.'),
+h('div', { class: 'actions' },
+h('button', { type: 'button', onclick: () => { st.box = JSON.stringify({ dawgboard: 1, backup: store }, null, 1); redraw('Backup ready. Copy it somewhere safe.'); } }, 'Create backup'),
+h('button', { type: 'button', onclick: copy }, 'Copy box'),
+h('button', { type: 'button', class: 'primary', onclick: restore }, 'Restore from box')),
+h('div', { style: 'margin-top:12px' }, box),
+st.msg && h('p', { class: 'msg', role: 'status' }, st.msg))));
+};
 const refresh = async () => {
-editing = null;
+editing = null; settings = null;
 summary.textContent = '';
 body.replaceChildren(h('div', { class: 'state' }, h('div', { class: 'spinner' }), 'Fetching your courses'));
 try {
@@ -818,7 +886,7 @@ root.append(h('style', null, CSS));
 const prevOverflow = document.documentElement.style.overflow;
 const onKey = (e) => {
 if (e.key !== 'Escape') return;
-if (editing) { editing = null; render(); } else close();
+if (editing || settings) { editing = null; settings = null; render(); } else close();
 };
 const close = () => {
 document.removeEventListener('keydown', onKey, true);

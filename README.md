@@ -11,4 +11,4 @@ while signed in. That bookmark always loads the current version, so there is not
 - The whole program is `dawgboard.js` in this repository, unminified, so you can read what it does.
 - `install.html` is a self-contained copy that never updates, if you would rather pin a version.
 
-Version 2.1.1. A student project, not affiliated with the University of Georgia or D2L.
+Version 2.2.0. A student project, not affiliated with the University of Georgia or D2L.
