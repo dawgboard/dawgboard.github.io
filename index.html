@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Install Dawgboard</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f2f2f7; --card:#fff; --text:#1c1c1e; --sub:#8e8e93; --blue:#007AFF; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#000; --card:#1c1c1e; --text:#fff; --sub:#98989f; --blue:#0A84FF; } }
+  body { margin:0; background:var(--bg); color:var(--text);
+         font:17px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",Arial,sans-serif; -webkit-font-smoothing:antialiased; }
+  main { max-width:560px; margin:0 auto; padding:72px 24px; }
+  h1 { font-size:40px; letter-spacing:-.02em; margin:0 0 6px; }
+  p.lead { color:var(--sub); margin:0 0 32px; }
+  .card { background:var(--card); border-radius:16px; padding:28px; text-align:center; }
+  a.mark { display:inline-block; background:var(--blue); color:#fff; text-decoration:none; font-weight:600;
+           padding:12px 26px; border-radius:999px; cursor:grab; }
+  .hint { color:var(--sub); font-size:14px; margin:14px 0 0; }
+  ol { padding-left:22px; margin:32px 0 0; }
+  li { margin:10px 0; }
+  kbd { font:inherit; font-size:14px; background:var(--card); border-radius:6px; padding:2px 7px; }
+  h2 { font-size:24px; letter-spacing:-.01em; margin:56px 0 6px; }
+  h3 { font-size:13px; font-weight:600; color:var(--sub); text-transform:uppercase; letter-spacing:.04em; margin:28px 0 8px; }
+  p.sub { color:var(--sub); margin:0 0 4px; }
+  .steps { background:var(--card); border-radius:16px; padding:8px 24px 8px 44px; margin:0; }
+  .steps li { margin:14px 0; }
+  ul.tips { padding-left:22px; margin:0; }
+  b { font-weight:600; }
+</style>
+<main>
+  <h1>Dawgboard</h1>
+  <p class="lead">Your eLC grades and upcoming work on one page.</p>
+  <div class="card">
+    <a class="mark" href="javascript:(()%3D%3E%7Bvar%20s%3Ddocument.createElement('script')%3Bs.src%3D'https%3A%2F%2Fdawgboard.github.io%2Fdawgboard.js%3Fv%3D2%26t%3D'%2BMath.floor(Date.now()%2F36e5)%3Bs.onerror%3D()%3D%3Ealert('Dawgboard%20could%20not%20load.')%3Bdocument.body.appendChild(s)%7D)()" onclick="alert('Drag this button to your bookmarks bar instead of clicking it.');return false;">Dawgboard</a>
+    <p class="hint">Drag this button onto your bookmarks bar.</p>
+  </div>
+  <ol>
+    <li>Show the bookmarks bar: <kbd>Cmd</kbd> <kbd>Shift</kbd> <kbd>B</kbd> in Chrome or Safari.</li>
+    <li>Drag the blue button onto the bar.</li>
+    <li>Sign in to eLC, then click the Dawgboard bookmark. Click it again, or press <kbd>Esc</kbd>, to close.</li>
+  </ol>
+  <p class="hint">This bookmark loads the latest Dawgboard each time, so it updates on its own.</p>
+
+  <h2>Get your real grade from the syllabus</h2>
+  <p class="sub">Out of the box, each course shows an <b>Estimate</b> added up from the eLC gradebook.
+  To grade a course the way its syllabus does, set its weights once. It takes about two minutes per course
+  and uses any AI chat you already have.</p>
+
+  <h3>Steps</h3>
+  <ol class="steps">
+    <li>In Dawgboard, open a course and press <b>Set up syllabus weights</b>.</li>
+    <li>Press <b>Build AI prompt</b>. Dawgboard reads the syllabus file and your gradebook and fills the box.</li>
+    <li>Press <b>Copy box</b>, paste it into an AI chat (Claude, ChatGPT, Gemini), and send it as it is.</li>
+    <li>Copy the AI's whole reply, paste it over the text in the box, and press <b>Apply</b>.</li>
+    <li>Check it against your syllabus using the list below, then press <b>Save</b>.
+    The course now says <b>Syllabus</b> instead of Estimate.</li>
+  </ol>
+
+  <h3>Check before you save</h3>
+  <ul class="tips">
+    <li><b>The total.</b> The Parts heading shows it. Percent courses should total 100. Points courses should
+    match the syllabus total.</li>
+    <li><b>Every part and weight</b> matches the grading table in your syllabus. Fix any number by typing over it.</li>
+    <li><b>Gradebook items</b> each sit under the right part. Anything that should not count is set to
+    <b>Not counted</b>.</li>
+    <li><b>Drop</b> is how many lowest scores get dropped. <b>Count</b> is how many items that part will have by
+    the end of term, for example 4 exams. Count is what lets Dawgboard tell finished parts from unfinished ones.</li>
+    <li><b>Letter cutoffs</b> match your syllabus. Not every course uses 93 for an A.</li>
+  </ul>
+
+  <h3>If something goes wrong</h3>
+  <ul class="tips">
+    <li><b>The prompt says it could not read the syllabus.</b> Attach the syllabus file to your AI message, or
+    paste its grading section under the prompt, then send.</li>
+    <li><b>Apply says the text is not valid.</b> Ask the AI: "Reply with only the JSON object, nothing else."
+    Then paste that reply.</li>
+    <li><b>The AI got a rule wrong.</b> Tell it what the syllabus says, for example "quizzes are 20 percent and
+    the lowest one is dropped", ask for the JSON again, and Apply the new reply.</li>
+    <li><b>A rule does not fit</b>, like a final that replaces your lowest exam. Leave it out of the weights and
+    use the <b>What if %</b> box on the course card to see its effect.</li>
+    <li><b>A zero that is only a placeholder</b> drags the grade down. Press <b>Exclude</b> next to it.</li>
+  </ul>
+
+  <h3>Skip the AI</h3>
+  <p class="sub">You can type the parts and weights in by hand in the same editor. Or ask a classmate in your
+  section to press <b>Export weights</b> and send you the text: paste it in the box and press Apply. This only
+  works within the same section.</p>
+  <p class="hint">Your syllabus text goes to whichever AI chat you paste it into, and nowhere else.
+  Dawgboard itself sends nothing.</p>
+  <p class="hint">Version 2.1.1. A student project, not affiliated with the University of Georgia or D2L.
+  It only reads your own data, and nothing leaves your browser.</p>
+</main>
+</html>
