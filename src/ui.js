@@ -1,6 +1,6 @@
 /* Dawgboard interface. Bundled after engine.js inside one function by build.py.
    Runs in a signed-in Brightspace (eLC) tab. Reads only; nothing leaves the browser. */
-const VERSION = '2.5.1';
+const VERSION = '2.5.2';
 const CHANNEL = 'stable';
 const ROOT_ID = 'dawgboard-root';
 const existing = document.getElementById(ROOT_ID);
@@ -26,16 +26,16 @@ const CSS = `
   :host { all: initial; }
   * { box-sizing: border-box; }
   .wrap {
-    --bg: rgba(246,246,248,.5); --card: rgba(255,255,255,.66); --edge: rgba(255,255,255,.75); --text: #111113; --sub: #5d5d63;
+    --bg: rgba(242,242,247,.88); --card: rgba(255,255,255,.66); --edge: rgba(255,255,255,.75); --text: #111113; --sub: #5d5d63;
     --c1: #111113; --c2: #007F87; --c3: #6B7A00; --c4: #6A3FA0; --c5: #1F5FA8; --c6: #8A8D8F;
     --sep: rgba(60,60,67,.12); --fill: rgba(120,120,128,.12); --blue: #BA0C2F; --green: #1E8E3E; --red: #BA0C2F;
     position: fixed; inset: 0; z-index: 2147483000; overflow-y: auto;
-    background: var(--bg); -webkit-backdrop-filter: saturate(170%) blur(44px); backdrop-filter: saturate(170%) blur(44px);
+    background: var(--bg); -webkit-backdrop-filter: saturate(180%) blur(28px); backdrop-filter: saturate(180%) blur(28px);
     color: var(--text); font: 15px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
     -webkit-font-smoothing: antialiased; animation: fade .2s ease-out;
   }
   @media (prefers-color-scheme: dark) {
-    .wrap { --bg: rgba(10,10,12,.46); --card: rgba(8,8,10,.84); --edge: rgba(255,255,255,.16); --text: #fff; --sub: #c9c9ce; --sep: rgba(120,120,126,.5);
+    .wrap { --bg: rgba(0,0,0,.82); --card: rgba(8,8,10,.84); --edge: rgba(255,255,255,.16); --text: #fff; --sub: #c9c9ce; --sep: rgba(120,120,126,.5);
             --c1: #FFFFFF; --c2: #2CCBD6; --c3: #CBD63A; --c4: #C39BFF; --c5: #6FB1FF; --c6: #9EA2A2;
             --fill: rgba(120,120,128,.24); --blue: #F0344F; --green: #30D158; --red: #F0344F; }
   }
