@@ -47,18 +47,34 @@ def bundle(seeds, channel="stable"):
     return "(() => {\n" + "\n".join(lines) + "\n})();\n"
 
 
+# The site icon: a red paw print on black. Embedded in each page, so there is no extra file to host.
+ICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+    '<rect width="64" height="64" rx="14" fill="#111113"/>'
+    '<g fill="#E4002B">'
+    '<ellipse cx="17.5" cy="27" rx="5" ry="7" transform="rotate(-22 17.5 27)"/>'
+    '<ellipse cx="26.5" cy="17.5" rx="5.4" ry="7.6" transform="rotate(-8 26.5 17.5)"/>'
+    '<ellipse cx="37.5" cy="17.5" rx="5.4" ry="7.6" transform="rotate(8 37.5 17.5)"/>'
+    '<ellipse cx="46.5" cy="27" rx="5" ry="7" transform="rotate(22 46.5 27)"/>'
+    '<path d="M32 30c-8 0-14.5 8-14.5 14.2 0 6 5 8 9.3 6.8 3.4-1 7-1 10.4 0 4.3 1.2 9.3-.8 9.3-6.8C46.5 38 40 30 32 30z"/>'
+    '</g></svg>')
+ICON = "data:image/svg+xml," + quote(ICON_SVG, safe="")
+
+
 def page(href, note):
     return f"""<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Install Dawgboard</title>
+<link rel="icon" type="image/svg+xml" href="{ICON}">
 <style>
   :root {{ color-scheme: light dark; --bg:#f2f2f7; --card:#fff; --text:#1c1c1e; --sub:#8e8e93; --blue:#007AFF; }}
   @media (prefers-color-scheme: dark) {{ :root {{ --bg:#000; --card:#1c1c1e; --text:#fff; --sub:#98989f; --blue:#0A84FF; }} }}
   body {{ margin:0; background:var(--bg); color:var(--text);
          font:17px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",Arial,sans-serif; -webkit-font-smoothing:antialiased; }}
   main {{ max-width:560px; margin:0 auto; padding:72px 24px; }}
+  .logo {{ display:block; border-radius:14px; margin-bottom:18px; }}
   h1 {{ font-size:40px; letter-spacing:-.02em; margin:0 0 6px; }}
   p.lead {{ color:var(--sub); margin:0 0 32px; }}
   .card {{ background:var(--card); border-radius:16px; padding:28px; text-align:center; }}
@@ -79,15 +95,16 @@ def page(href, note):
   summary {{ cursor:pointer; font-weight:600; color:var(--blue); margin-bottom:12px; }}
 </style>
 <main>
+  <img class="logo" src="{ICON}" alt="" width="56" height="56">
   <h1>Dawgboard</h1>
   <p class="lead">Your eLC grades and upcoming work on one page.</p>
   <div class="card">
-    <a class="mark" href="{href}" onclick="alert('Drag this button to your bookmarks bar instead of clicking it.');return false;">Dawgboard</a>
+    <a class="mark" href="{href}" onclick="alert('Drag this button to your bookmarks bar instead of clicking it.');return false;">🐾 Dawgboard</a>
     <p class="hint">Drag this button onto your bookmarks bar.</p>
   </div>
   <ol>
     <li>Show the bookmarks bar: <kbd>Cmd</kbd> <kbd>Shift</kbd> <kbd>B</kbd> in Chrome or Safari.</li>
-    <li>Drag the blue button onto the bar.</li>
+    <li>Drag the blue button onto the bar. It keeps the paw print in its name, so it is easy to spot.</li>
     <li>Sign in to eLC, then click the Dawgboard bookmark. Click it again, or press <kbd>Esc</kbd>, to close.</li>
   </ol>
   <p class="hint">{note}</p>
