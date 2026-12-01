@@ -1,5 +1,6 @@
 (() => {
 const DawgEngine = (() => {
+const RULE_TYPES = ['replace_lowest', 'average_lowest', 'shift_weight'];
 const STD = [[93, 'A'], [90, 'A-'], [87, 'B+'], [83, 'B'], [80, 'B-'], [77, 'C+'], [73, 'C'], [70, 'C-'], [60, 'D'], [0, 'F']];
 const isNum = (v) => typeof v === 'number' && isFinite(v);
 const sum = (rows, key) => rows.reduce((a, r) => a + r[key], 0);
@@ -32,27 +33,29 @@ return items;
 /* Which part an item belongs to: a part id, '' (deliberately not counted), or null (nothing claims it).
 Order: explicit assignment, then gradebook category, then name text.
 match is plain text, never a pattern: alternatives separated by |, each found anywhere in the item name. */
-const partOf = (scheme, item) => {
+const placeOf = (scheme, item) => {
 const a = scheme.assign && scheme.assign[item.id];
-if (a !== undefined) return scheme.parts.some((p) => p.id === a) ? a : '';
-for (const p of scheme.parts) if (item.catId && p.cats && p.cats.indexOf(item.catId) !== -1) return p.id;
+if (a !== undefined) return { part: scheme.parts.some((p) => p.id === a) ? a : '', why: 'assigned' };
+for (const p of scheme.parts) if (item.catId && p.cats && p.cats.indexOf(item.catId) !== -1) return { part: p.id, why: 'category' };
 const name = item.name.toLowerCase();
 for (const p of scheme.parts) {
-if (p.match && p.match.toLowerCase().split('|').some((t) => t.trim() && name.indexOf(t.trim()) !== -1)) return p.id;
+if (p.match && p.match.toLowerCase().split('|').some((t) => t.trim() && name.indexOf(t.trim()) !== -1)) return { part: p.id, why: 'text' };
 }
 /* Last resort for saved weights: an item whose name contains a part's name, such as a new
-"Interview Assignment 1" for the part "Interview Assignments". The longest part name wins. */
+"Interview Assignment 1" for the part "Interview Assignments". The longest part name wins.
+This is a guess, so compute() reports it for the student to confirm. */
 if (scheme.source !== 'auto') {
 let best = null, len = 3;
 for (const p of scheme.parts) {
 const key = String(p.name || '').toLowerCase().split('(')[0].trim().replace(/s$/, '');
 if (key.length > len && name.indexOf(key) !== -1) { best = p.id; len = key.length; }
 }
-if (best) return best;
+if (best) return { part: best, why: 'name' };
 }
-if (scheme.unit === 'pts' && /extra\s*credit|bonus/i.test(item.name)) return '__extra';
-return null;
+if (scheme.unit === 'pts' && /extra\s*credit|bonus/i.test(item.name)) return { part: '__extra', why: 'extra' };
+return { part: null, why: '' };
 };
+const partOf = (scheme, item) => placeOf(scheme, item).part;
 const autoScheme = (items, cats, system) => {
 const weighted = system === 'Weighted';
 const s = { unit: weighted ? 'pct' : 'pts', scale: STD.map((r) => r.slice()), notes: '', parts: [], assign: {}, source: 'auto' };
@@ -87,10 +90,13 @@ opts = opts || {};
 const skip = new Set(opts.skip || []);
 const pts = scheme.unit === 'pts';
 const groups = new Map();
-const unassigned = [];
+const unassigned = [], guessed = [];
 scheme.parts.forEach((p) => groups.set(p.id, []));
 items.forEach((it) => {
-const pid = partOf(scheme, it);
+const place = placeOf(scheme, it), pid = place.part;
+if (place.why === 'name' && it.score && !skip.has(it.id)) {
+guessed.push({ id: it.id, name: it.name, part: (scheme.parts.find((p) => p.id === pid) || {}).name || '' });
+}
 if (pid === null) { if (it.score && !skip.has(it.id)) unassigned.push({ id: it.id, name: it.name }); return; }
 if (pid === '') return;
 if (!groups.has(pid)) groups.set(pid, []);
@@ -100,16 +106,11 @@ const parts = scheme.parts.slice();
 if (groups.has('__extra')) parts.push({ id: '__extra', name: 'Extra Credit', bonus: true });
 const run = (whatIf) => {
 let total = 0, got = 0, done = 0, bonus = 0;
-const zeros = [];
-const rows = parts.map((p) => {
+const zeros = [], notes = [];
+const work = parts.map((p) => {
 const graded = groups.get(p.id).filter((it) => it.score && !skip.has(it.id));
-let list = graded.map((it) => ({ num: it.score.num, den: it.score.den }));
-if (p.bonus) {
-const n = sum(list, 'num'), d = sum(list, 'den');
-const add = pts ? n : (d ? (p.weight || 0) * n / d : 0);
-bonus += add;
-return { id: p.id, name: p.name, bonus: true, earned: add };
-}
+const list = graded.map((it) => ({ num: it.score.num, den: it.score.den }));
+if (p.bonus) return { p, list };
 if (!whatIf) graded.forEach((it) => { if (it.score.num === 0) zeros.push({ id: it.id, name: it.name }); });
 const remaining = p.count ? Math.max(0, p.count - list.length) : (list.length ? 0 : 1);
 const guess = whatIf && whatIf[p.id];
@@ -117,25 +118,63 @@ if (isNum(guess) && remaining) {
 const den = list.length ? sum(list, 'den') / list.length : 100;
 for (let i = 0; i < remaining; i++) list.push({ num: den * guess / 100, den });
 }
-list.sort((a, b) => a.num / a.den - b.num / b.den);
+return { p, list, remaining, weight: p.weight || 0 };
+});
+const byId = {};
+work.forEach((w) => { byId[w.p.id] = w; });
+(scheme.rules || []).forEach((rule) => {
+const from = byId[rule.from], to = byId[rule.to];
+if (!from || !to || from === to || from.p.bonus || to.p.bonus) return;
+if (rule.type === 'shift_weight') {
+if (!from.list.length && to.list.length && from.weight) {
+to.weight += from.weight; from.weight = 0;
+notes.push(from.p.name + ' has no score, so its weight moved to ' + to.p.name + '.');
+}
+return;
+}
+const den = sum(from.list, 'den');
+if (!den || !to.list.length) return;
+const src = sum(from.list, 'num') / den;
+const low = to.list.reduce((x, y) => (y.num / y.den < x.num / x.den ? y : x));
+const lowPct = low.num / low.den;
+if (rule.type === 'replace_lowest') {
+if (src <= lowPct) return;
+low.num = low.den * src;
+notes.push(from.p.name + ' replaced your lowest score in ' + to.p.name + '.');
+} else if (rule.type === 'average_lowest') {
+low.num = low.den * (lowPct + src) / 2;
+notes.push(from.p.name + ' was averaged with your lowest score in ' + to.p.name + '.');
+}
+});
+const rows = work.map((w) => {
+const p = w.p;
+let list = w.list;
+if (p.bonus) {
+const n = sum(list, 'num'), d = sum(list, 'den');
+const add = pts ? n : (d ? (p.weight || 0) * n / d : 0);
+bonus += add;
+return { id: p.id, name: p.name, bonus: true, earned: add };
+}
+list.sort((x, y) => x.num / x.den - y.num / y.den);
 const drop = p.drop || 0;
 if (drop && (p.count ? list.length >= p.count : list.length > drop)) list = list.slice(drop);
 const n = sum(list, 'num'), d = sum(list, 'den');
 const score = d ? n / d : null;
 const need = p.count ? Math.max(1, p.count - drop) : 0;
 const frac = !list.length ? 0 : need ? Math.min(1, list.length / need) : 1;
-const weight = p.dyn ? d : (p.weight || 0);
+const weight = p.dyn ? d : w.weight;
 total += weight;
 if (score != null) { got += weight * frac * score; done += weight * frac; }
-return { id: p.id, name: p.name, weight, score, frac, remaining, dyn: !!p.dyn };
+return { id: p.id, name: p.name, weight, score, frac, remaining: w.remaining, dyn: !!p.dyn };
 });
 const pct = done ? (got / done) * 100 + (pts ? (bonus / total) * 100 : bonus) : null;
-return { rows, pct, total, got, done, bonus, zeros };
+return { rows, pct, total, got, done, bonus, zeros, notes };
 };
 const letterOf = (pct) => (scheme.scale.find((r) => pct >= r[0]) || scheme.scale[scheme.scale.length - 1] || [0, ''])[1];
 const base = run(null);
 const out = { unit: pts ? 'pts' : 'pct', parts: base.rows, pct: base.pct, letter: base.pct == null ? '' : letterOf(base.pct),
-zeros: base.zeros, unassigned, left: 0, targets: [], projected: null };
+zeros: base.zeros, unassigned, guessed, notes: base.notes, share: base.total ? base.done / base.total : 0,
+left: 0, targets: [], projected: null };
 if (base.pct != null) {
 const left = base.total - base.done;
 if (left > 0.001) {
@@ -152,7 +191,7 @@ if (need <= 0 || out.targets.length === 2) break;
 const wi = opts.whatIf || {};
 if (Object.keys(wi).some((k) => isNum(wi[k]))) {
 const p = run(wi);
-if (p.pct != null) out.projected = { pct: p.pct, letter: letterOf(p.pct) };
+if (p.pct != null) out.projected = { pct: p.pct, letter: letterOf(p.pct), notes: p.notes };
 }
 return out;
 };
@@ -179,6 +218,7 @@ if (p.bonus) part.bonus = true;
 if (p.dyn) part.dyn = true;
 if (Array.isArray(p.cats) && p.cats.length) part.cats = p.cats.map(String);
 if (typeof p.match === 'string' && p.match) part.match = p.match.slice(0, 120);
+if (typeof p.source === 'string' && p.source.trim()) part.source = p.source.trim().slice(0, 240);
 if (Array.isArray(p.items)) p.items.forEach((x) => { s.assign[String(x)] = id; });
 s.parts.push(part);
 });
@@ -186,17 +226,25 @@ if (raw.assign && typeof raw.assign === 'object') {
 Object.keys(raw.assign).forEach((k) => { s.assign[k] = String(raw.assign[k] || ''); });
 }
 if (!s.parts.length) throw new Error('No grade parts found.');
+const idOf = (ref) => {
+const key = String(ref == null ? '' : ref).trim().toLowerCase();
+const hit = s.parts.find((p) => p.id.toLowerCase() === key) || s.parts.find((p) => p.name.toLowerCase() === key);
+return hit && !hit.bonus ? hit.id : null;
+};
+s.rules = (Array.isArray(raw.rules) ? raw.rules : []).slice(0, 10)
+.map((r) => (r && RULE_TYPES.indexOf(r.type) !== -1 ? { type: r.type, from: idOf(r.from), to: idOf(r.to) } : null))
+.filter((r) => r && r.from && r.to && r.from !== r.to);
 return s;
 };
 const formatScale = (scale) => scale.map((r) => r[0] + ' ' + r[1]).join(', ');
 const parseScale = (text) => String(text).split(',').map((t) => t.trim().match(/^(\d+(?:\.\d+)?)\s+(\S+)$/))
 .filter(Boolean).map((m) => [parseFloat(m[1]), m[2]]);
-return { STD, scoreOf, buildItems, partOf, autoScheme, compute, validate, formatScale, parseScale };
+return { STD, RULE_TYPES, scoreOf, buildItems, placeOf, partOf, autoScheme, compute, validate, formatScale, parseScale };
 })();
 if (typeof module !== 'undefined') module.exports = DawgEngine;
 /* Dawgboard interface. Bundled after engine.js inside one function by build.py.
 Runs in a signed-in Brightspace (eLC) tab. Reads only; nothing leaves the browser. */
-const VERSION = '2.3.0';
+const VERSION = '2.4.0';
 const CHANNEL = 'beta';
 const ROOT_ID = 'dawgboard-root';
 const existing = document.getElementById(ROOT_ID);
@@ -312,6 +360,11 @@ ol.steps li { margin: 14px 0; }
 ol.steps li > button { margin-top: 8px; }
 .rv { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
 .rv b { font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.rvp { margin-top: 9px; font-size: 14px; }
+.rvp small { display: block; color: var(--sub); font-style: italic; margin-top: 1px; }
+.rrow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) minmax(0, 1fr) 30px; gap: 8px; align-items: center; margin-bottom: 8px; }
+.rrow select { font-size: 13px; padding: 6px; }
+.rrow button { padding: 2px 0; width: 28px; }
 .chk { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--sub); margin-top: 10px; }
 .chk input { width: 18px; height: 18px; accent-color: var(--blue); }
 .pad .warn { color: var(--red); font-weight: 600; }
@@ -554,7 +607,7 @@ return text.replace(/[ \t]+/g, ' ').replace(/\n\s*\n\s*\n+/g, '\n\n').trim().sli
 const buildPrompt = (c, text) => [
 'You are setting up a grade calculator for one college course. Read the syllabus text below and work out exactly how the final grade is calculated.',
 'Reply with ONLY a JSON object, no commentary, in this shape:',
-'{"unit":"pct","scale":[[93,"A"],[90,"A-"]],"notes":"","parts":[{"name":"Exams","weight":45,"cats":[],"items":[],"drop":0,"count":3,"bonus":false}]}',
+'{"unit":"pct","scale":[[93,"A"],[90,"A-"]],"notes":"","parts":[{"name":"Exams","weight":45,"source":"Exams: 45%","cats":[],"items":[],"drop":0,"count":3,"bonus":false}],"rules":[]}',
 'Rules:',
 '- unit is "pct" when the syllabus gives percentages (weights should total 100), or "pts" when it gives points (weight is the points for that part).',
 '- One part per graded component. If a component has pieces with their own weights, make each piece its own part.',
@@ -562,7 +615,9 @@ const buildPrompt = (c, text) => [
 '- count: how many graded items the part will have by the end of the term, or 0 if unknown. drop: how many of the lowest scores are dropped.',
 '- bonus: true for extra credit that adds to the total.',
 '- scale: the letter grade cutoffs from the syllabus, highest first.',
-'- notes: one short sentence on any rule this format cannot express, otherwise empty.',
+'- source: for each part, the exact words from the syllabus that give its weight, copied character for character and kept under 120 characters.',
+'- rules: policies that link two parts, each written as {"type":"...","from":"<part name>","to":"<part name>"}. Use "replace_lowest" when the from part replaces the lowest score in the to part if it is higher, such as a final replacing the lowest exam. Use "average_lowest" when it is averaged with that lowest score. Use "shift_weight" when a missed from part moves its weight to the to part. A part that only feeds a rule and has no weight of its own gets weight 0. Leave rules empty when there are none.',
+'- notes: one short sentence on any rule this format still cannot express, otherwise empty.',
 '',
 'Course: ' + c.code + ' ' + c.title,
 'Gradebook categories (id | name):',
@@ -588,7 +643,7 @@ return (out.length >= 300 ? out : text).slice(0, 7000);
 const buildSetupPrompt = (rows) => [
 'You are setting up a grade calculator for a college student. For each course below, read the syllabus excerpt and work out exactly how the final grade is calculated.',
 'Reply with ONLY one JSON object and no commentary. Use each course id exactly as given as a key:',
-'{"<course id>":{"credits":3,"unit":"pct","scale":[[93,"A"],[90,"A-"]],"notes":"","parts":[{"name":"Exams","weight":45,"cats":[],"items":[],"drop":0,"count":3,"bonus":false}]}}',
+'{"<course id>":{"credits":3,"unit":"pct","scale":[[93,"A"],[90,"A-"]],"notes":"","parts":[{"name":"Exams","weight":45,"source":"Exams: 45%","cats":[],"items":[],"drop":0,"count":3,"bonus":false}],"rules":[]}}',
 'Rules:',
 '- credits: the course credit hours if the syllabus states them, otherwise leave it out.',
 '- unit is "pct" when the syllabus gives percentages (weights should total 100), or "pts" when it gives points (weight is the points for that part).',
@@ -597,7 +652,9 @@ const buildSetupPrompt = (rows) => [
 '- count: how many graded items the part will have by the end of the term, or 0 if unknown. drop: how many of the lowest scores are dropped.',
 '- bonus: true for extra credit that adds to the total.',
 '- scale: the letter grade cutoffs from the syllabus, highest first.',
-'- notes: one short sentence on any rule this format cannot express, otherwise empty.',
+'- source: for each part, the exact words from the syllabus that give its weight, copied character for character and kept under 120 characters.',
+'- rules: policies that link two parts, each written as {"type":"...","from":"<part name>","to":"<part name>"}. Use "replace_lowest" when the from part replaces the lowest score in the to part if it is higher, such as a final replacing the lowest exam. Use "average_lowest" when it is averaged with that lowest score. Use "shift_weight" when a missed from part moves its weight to the to part. A part that only feeds a rule and has no weight of its own gets weight 0. Leave rules empty when there are none.',
+'- notes: one short sentence on any rule this format still cannot express, otherwise empty.',
 '- If a course has no syllabus text and nothing attached for it, leave that course out.',
 '',
 ].concat(rows.map((r) => [
@@ -610,6 +667,26 @@ r.c.items.length ? r.c.items.map((it) => [it.id, it.name, it.catId || '-', it.ma
 r.text || '(No syllabus text could be read for this course. If you have the syllabus, paste or attach it here.)',
 '',
 ].join('\n'))).join('\n');
+const ruleText = (scheme, r) => {
+const name = (id) => (scheme.parts.find((p) => p.id === id) || {}).name || 'a removed part';
+return r.type === 'replace_lowest' ? name(r.from) + ' replaces your lowest score in ' + name(r.to) + ' if it is higher.'
+: r.type === 'average_lowest' ? name(r.from) + ' is averaged with your lowest score in ' + name(r.to) + '.'
+: 'If ' + name(r.from) + ' has no score, its weight moves to ' + name(r.to) + '.';
+};
+const ruleLines = (scheme) => {
+const name = (id) => (scheme.parts.find((p) => p.id === id) || {}).name || 'a removed part';
+const lines = [], shifts = {};
+(scheme.rules || []).forEach((r) => {
+if (r.type !== 'shift_weight') lines.push(ruleText(scheme, r));
+else (shifts[r.to] = shifts[r.to] || []).push(name(r.from));
+});
+Object.keys(shifts).forEach((to) => {
+const from = shifts[to];
+const list = from.length > 1 ? from.slice(0, -1).join(', ') + ' or ' + from[from.length - 1] : from[0];
+lines.push('If ' + list + ' has no score, its weight moves to ' + name(to) + '.');
+});
+return lines;
+};
 const dayStart = (d) => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; };
 const dayGap = (when, now) => Math.round((dayStart(when) - dayStart(now)) / 864e5);
 const groupOf = (when, now) => {
@@ -651,6 +728,10 @@ const scheme = schemeFor(c);
 const skip = store.skip[c.id] || [];
 const r = E.compute(scheme, c.items, { skip, whatIf: whatIf[c.id] });
 c.letter = isLetter(c.posted) ? c.posted : r.pct == null ? '' : (r.projected ? r.projected.letter : r.letter);
+const zeroIds = r.zeros.map((z) => z.id);
+const alt = zeroIds.length ? E.compute(scheme, c.items, { skip: skip.concat(zeroIds), whatIf: whatIf[c.id] }) : null;
+const ranged = !!alt && alt.pct != null && r.pct != null && Math.abs(alt.pct - r.pct) >= 0.05;
+c.letterAlt = isLetter(c.posted) || !ranged ? c.letter : (alt.projected ? alt.projected.letter : alt.letter);
 const unit = r.unit === 'pts' ? ' pts' : '%';
 const auto = scheme.source === 'auto';
 const toggleSkip = (id) => {
@@ -671,7 +752,7 @@ render();
 } });
 const partial = p.score != null && p.frac < 0.999 ? ' (' + Math.round(p.frac * 100) + '% graded)' : '';
 return h('div', { class: 'item' }, h('span', { class: 'n', title: p.name }, p.name + partial),
-h('span', { class: 'v' }, input, trim(p.weight) + (p.dyn ? ' pts' : unit), h('b', null, p.score == null ? '–' : one(p.score * 100))));
+h('span', { class: 'v' }, input, p.weight ? trim(p.weight) + (p.dyn ? ' pts' : unit) : 'rule only', h('b', null, p.score == null ? '–' : one(p.score * 100))));
 });
 const lines = [];
 if (c.gradeError) lines.push(h('p', { class: 'hint warn' }, c.gradeError));
@@ -679,8 +760,17 @@ if (r.left) {
 const t = r.targets.map((x) => x.need <= 0 ? x.letter + ' is locked in' : x.letter + ' needs ' + Math.ceil(x.need) + '%');
 lines.push(h('p', { class: 'hint' }, 'Still to come: ' + trim(r.left) + unit + (t.length ? '. ' + t.join(', ') + ' on it.' : '.')));
 }
-if (r.projected) lines.push(h('p', { class: 'hint good' }, 'With your what-if scores: ' + one(r.projected.pct) + ' (' + r.projected.letter + ')'));
-r.zeros.forEach((z) => lines.push(h('p', { class: 'hint warn' }, 'Includes a 0 on ' + z.name,
+if (r.projected) {
+lines.push(h('p', { class: 'hint good' }, 'With your what-if scores: ' + one(r.projected.pct) + ' (' + r.projected.letter + ')'));
+r.projected.notes.filter((n) => r.notes.indexOf(n) === -1).forEach((n) => lines.push(h('p', { class: 'hint' }, 'In that case: ' + n)));
+}
+r.notes.forEach((n) => lines.push(h('p', { class: 'hint good' }, n)));
+ruleLines(scheme).forEach((x) => lines.push(h('p', { class: 'hint' }, 'Rule: ' + x)));
+if (!auto && r.pct != null && r.share < 0.3) {
+lines.push(h('p', { class: 'hint' }, 'Based on only ' + Math.max(1, Math.round(r.share * 100)) + '% of the course so far, so expect this to move.'));
+}
+r.guessed.forEach((g) => lines.push(h('p', { class: 'hint' }, '\u201c' + g.name + '\u201d was placed in ' + g.part + ' by its name. Use Edit weights if that is wrong.')));
+r.zeros.forEach((z) => lines.push(h('p', { class: 'hint warn' }, 'Includes a 0 on ' + z.name + (ranged ? '. If that is a placeholder: ' + one(alt.pct) + ' (' + alt.letter + ').' : ''),
 h('button', { type: 'button', class: 'mini', onclick: () => toggleSkip(z.id) }, 'Exclude'))));
 if (scheme.notes) lines.push(h('p', { class: 'hint' }, scheme.notes));
 if (r.unassigned.length) lines.push(h('p', { class: 'hint' }, 'Not counted: ' + r.unassigned.map((u) => u.name).join(', ')));
@@ -696,8 +786,8 @@ const details = h('details', { open: openCards.has(c.id) },
 h('summary', null,
 h('span', { class: 'dot', style: 'background:' + c.color }),
 h('div', { class: 'main' }, h('div', { class: 'title' }, c.code), c.title && h('div', { class: 'meta' }, c.title)),
-h('div', null, h('div', { class: 'pct', style: 'color:' + c.color }, r.pct == null ? '–' : one(r.pct)),
-h('div', { class: 'tag' }, r.pct == null ? shown.length + ' items' : r.letter + ' · ' + (auto ? 'Estimate' : 'Syllabus'))),
+h('div', null, h('div', { class: 'pct', style: 'color:' + c.color }, r.pct == null ? '–' : ranged ? Math.round(Math.min(r.pct, alt.pct) * 10) / 10 + '–' + one(Math.max(r.pct, alt.pct)) : one(r.pct)),
+h('div', { class: 'tag' }, r.pct == null ? shown.length + ' items' : (ranged && alt.letter !== r.letter ? r.letter + ' to ' + alt.letter : r.letter) + ' · ' + (auto ? 'Estimate' : 'Syllabus'))),
 h('span', { class: 'chev', 'aria-hidden': 'true' }, '›')),
 h('div', { class: 'items' },
 h('div', { class: 'sub' }, auto ? 'Gradebook totals' : 'Syllabus weights'), partRows, lines,
@@ -711,11 +801,15 @@ return h('div', { class: 'card' }, details);
 const gpaCard = (courses) => {
 const again = () => { save(); render(); };
 const credits = (v) => { const n = parseFloat(v); return isFinite(n) && n >= 0 ? n : DEFAULT_CREDITS; };
-let points = 0, hours = 0, counted = 0;
-const add = (letter, cr) => { if (isLetter(letter) && cr > 0) { points += GPA[letter] * cr; hours += cr; counted++; } };
+let points = 0, pointsAlt = 0, hours = 0, counted = 0;
+const add = (letter, cr, other) => {
+if (!isLetter(letter) || !(cr > 0)) return;
+points += GPA[letter] * cr; hours += cr; counted++;
+pointsAlt += GPA[isLetter(other) ? other : letter] * cr;
+};
 const rows = courses.map((c) => {
 const cr = store.credits[c.id] == null ? DEFAULT_CREDITS : store.credits[c.id];
-add(c.letter, cr);
+add(c.letter, cr, c.letterAlt);
 return h('div', { class: 'item' }, h('span', { class: 'n' }, c.code),
 h('span', { class: 'v' }, isLetter(c.letter) ? [c.letter, h('b', null, GPA[c.letter].toFixed(1))] : 'No grade yet',
 h('input', { class: 'cr', type: 'number', min: '0', max: '12', step: '0.5', value: String(cr), title: 'Credit hours',
@@ -737,7 +831,8 @@ const details = h('details', { open: openCards.has('gpa') },
 h('summary', null,
 h('div', { class: 'main' }, h('div', { class: 'title' }, 'Semester GPA'),
 h('div', { class: 'meta' }, counted ? counted + (counted === 1 ? ' course, ' : ' courses, ') + trim(hours) + ' credit hours' : 'No graded courses yet')),
-h('div', null, h('div', { class: 'pct' }, hours ? (points / hours).toFixed(2) : '–'), h('div', { class: 'tag' }, 'Projected')),
+h('div', null, h('div', { class: 'pct' }, !hours ? '–' : Math.abs(pointsAlt - points) < 0.001 ? (points / hours).toFixed(2)
+: (Math.min(points, pointsAlt) / hours).toFixed(2) + '–' + (Math.max(points, pointsAlt) / hours).toFixed(2)), h('div', { class: 'tag' }, 'Projected')),
 h('span', { class: 'chev', 'aria-hidden': 'true' }, '›')),
 h('div', { class: 'items' },
 h('div', { class: 'sub' }, 'Grade, points, credit hours'), rows,
@@ -846,7 +941,8 @@ h('input', { type: 'number', min: '0', step: '1', value: String(p.drop || 0), 'a
 h('input', { type: 'number', min: '0', step: '1', value: String(p.count || 0), 'aria-label': 'Number of items', oninput: bind('count', num) }),
 h('input', { type: 'checkbox', checked: !!p.bonus, 'aria-label': 'Extra credit', onchange: (e) => { p.bonus = e.target.checked; } }),
 h('button', { type: 'button', class: 'danger', title: 'Remove part', 'aria-label': 'Remove ' + p.name,
-onclick: () => { d.parts.splice(i, 1); Object.keys(d.assign).forEach((k) => { if (d.assign[k] === p.id) delete d.assign[k]; }); redraw(); } }, '×'));
+onclick: () => { d.parts.splice(i, 1); Object.keys(d.assign).forEach((k) => { if (d.assign[k] === p.id) delete d.assign[k]; });
+d.rules = (d.rules || []).filter((x) => x.from !== p.id && x.to !== p.id); redraw(); } }, '×'));
 };
 const itemRow = (it) => {
 const sel = h('select', { 'aria-label': 'Part for ' + it.name,
@@ -857,6 +953,18 @@ sel.value = cur && cur !== '__extra' ? cur : '';
 return h('div', { class: 'irow' },
 h('span', { title: it.name }, it.name, it.score && h('small', null, trim(it.score.num) + ' / ' + trim(it.score.den))), sel);
 };
+d.rules = d.rules || [];
+const normal = d.parts.filter((p) => !p.bonus);
+const pick = (value, options, set, label) => {
+const el = h('select', { 'aria-label': label, onchange: (e) => { set(e.target.value); redraw(); } }, options.map((o) => h('option', { value: o[0] }, o[1])));
+el.value = value;
+return el;
+};
+const ruleRow = (rule, i) => h('div', { class: 'rrow' },
+pick(rule.from, normal.map((p) => [p.id, p.name]), (v) => { rule.from = v; }, 'Part the rule reads'),
+pick(rule.type, [['replace_lowest', 'replaces lowest in'], ['average_lowest', 'averages with lowest in'], ['shift_weight', 'if no score, weight goes to']], (v) => { rule.type = v; }, 'What the rule does'),
+pick(rule.to, normal.map((p) => [p.id, p.name]), (v) => { rule.to = v; }, 'Part the rule changes'),
+h('button', { type: 'button', class: 'danger', title: 'Remove rule', 'aria-label': 'Remove rule', onclick: () => { d.rules.splice(i, 1); redraw(); } }, '\u00d7'));
 const total = d.parts.filter((p) => !p.bonus).reduce((a, p) => a + (p.weight || 0), 0);
 const unitSel = h('select', { onchange: (e) => { d.unit = e.target.value; redraw(); } },
 h('option', { value: 'pct' }, 'Percentages'), h('option', { value: 'pts' }, 'Points'));
@@ -896,6 +1004,10 @@ h('div', { class: 'card pad' },
 h('div', { class: 'prow head' }, h('span', null, 'Name'), h('span', null, 'Weight'), h('span', null, 'Drop'), h('span', null, 'Count'), h('span', null, 'Extra'), h('span')),
 d.parts.map(partRow),
 h('button', { type: 'button', onclick: () => { d.parts.push({ id: 'p' + Date.now().toString(36), name: 'New part', weight: 0, drop: 0, count: 0 }); redraw(); } }, 'Add part')),
+h('h3', null, 'Rules between parts'),
+h('div', { class: 'card pad' },
+d.rules.length ? d.rules.map(ruleRow) : h('p', null, 'Add a rule when one part changes another, such as a final that replaces your lowest exam. A part that only feeds a rule can have a weight of 0.'),
+h('button', { type: 'button', disabled: normal.length < 2, onclick: () => { d.rules.push({ type: 'replace_lowest', from: normal[normal.length - 1].id, to: normal[0].id }); redraw(); } }, 'Add rule')),
 h('h3', null, 'Gradebook items'),
 h('div', { class: 'card pad' },
 c.items.length ? c.items.map(itemRow) : h('p', { style: 'margin:0' }, 'This course has no gradebook items yet.'))))));
@@ -920,7 +1032,7 @@ let obj = JSON.parse(st.reply.slice(a, b + 1));
 if (obj && Array.isArray(obj.parts) && st.rows.length === 1) obj = { [st.rows[0].c.id]: obj };
 const results = st.rows.map((row) => {
 const c = row.c, raw = obj && obj[c.id];
-const res = { c, scheme: null, credits: null, issues: [], use: false, result: null };
+const res = { c, scheme: null, credits: null, issues: [], use: false, result: null, found: {} };
 if (!raw || typeof raw !== 'object') { res.issues.push('The AI left this course out.'); return res; }
 try { res.scheme = E.validate(raw); } catch (e) { res.issues.push(e.message); return res; }
 const cr = Number(raw.credits);
@@ -928,6 +1040,10 @@ if (isFinite(cr) && cr > 0 && cr <= 12) res.credits = cr;
 const total = res.scheme.parts.filter((p) => !p.bonus).reduce((n, p) => n + (p.weight || 0), 0);
 if (res.scheme.unit === 'pct' && Math.abs(total - 100) > 0.5) res.issues.push('Weights total ' + trim(total) + '%, not 100%.');
 res.result = E.compute(res.scheme, c.items, { skip: store.skip[c.id] });
+const squash = (t) => String(t).toLowerCase().replace(/[^a-z0-9%]+/g, '');
+const hay = squash(row.text);
+res.scheme.parts.forEach((p) => { if (p.source) res.found[p.id] = hay ? hay.indexOf(squash(p.source)) !== -1 : null; });
+res.result.guessed.forEach((g) => res.issues.push('\u201c' + g.name + '\u201d was placed in ' + g.part + ' by its name. Check that is right.'));
 if (res.result.unassigned.length) res.issues.push('Not counted: ' + res.result.unassigned.map((u) => u.name).join(', ') + '.');
 if (res.result.pct == null && c.items.some((it) => it.score)) res.issues.push('None of your posted grades matched a part.');
 res.use = true;
@@ -962,8 +1078,12 @@ const unit = r.scheme && r.scheme.unit === 'pts' ? ' pts' : '%';
 return h('div', { class: 'card pad' },
 h('div', { class: 'rv' }, h('div', { class: 'title' }, r.c.code + (r.c.title ? ' · ' + r.c.title : '')),
 h('b', { style: 'color:' + r.c.color }, r.result && r.result.pct != null ? one(r.result.pct) + ' ' + r.result.letter : '–')),
-r.scheme && h('p', { style: 'margin:6px 0 0' }, r.scheme.parts.map((p) => p.name + ' ' + (p.bonus ? '(extra credit)' : trim(p.weight) + unit)).join(', ')
-+ (r.credits != null ? '. ' + trim(r.credits) + ' credit hours.' : '.')),
+r.scheme && r.scheme.parts.map((p) => h('div', { class: 'rvp' },
+p.name + ': ' + (p.bonus ? 'extra credit' : p.weight ? trim(p.weight) + unit : 'rule only') + (p.drop ? ', lowest ' + p.drop + ' dropped' : '') + (p.count ? ', ' + p.count + ' expected' : ''),
+p.source && h('small', null, '\u201c' + p.source + '\u201d' + (r.found[p.id] === true ? '' : r.found[p.id] === false
+? ' (not found word for word in your syllabus, so check it)' : ' (not checked: Dawgboard could not read this syllabus)')))),
+r.scheme && ruleLines(r.scheme).map((x) => h('div', { class: 'rvp' }, 'Rule: ' + x)),
+r.scheme && r.credits != null && h('div', { class: 'rvp' }, trim(r.credits) + ' credit hours'),
 r.issues.map((x) => h('p', { class: 'warn', style: 'margin:6px 0 0' }, x)),
 r.scheme && h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: r.use, onchange: (e) => { r.use = e.target.checked; redraw(); } }), 'Use these weights'));
 }),
@@ -1006,6 +1126,7 @@ syllabus: c.syllabus ? (c.syllabus.url.split('?')[0].split('.').pop() || 'unknow
 categories: c.cats.map((k) => ({ drop: k.NumberOfLowestToDrop || 0, hasWeight: k.Weight != null, excluded: !!k.ExcludeFromFinalGrade })),
 items: c.items.map((it) => ({ category: it.catId ? c.cats.findIndex((k) => String(k.Id) === it.catId) + 1 : 0, max: it.max,
 bonus: it.bonus, excluded: it.excluded, grade: it.score ? 'number' : it.shown ? 'text' : 'none' })),
+rules: (s.rules || []).map((x) => x.type),
 parts: s.parts.map((p) => ({ weight: p.weight, drop: p.drop || 0, count: p.count || 0, bonus: !!p.bonus, auto: !!p.dyn, categories: (p.cats || []).length, text: !!p.match })) };
 }),
 }, null, 1);
