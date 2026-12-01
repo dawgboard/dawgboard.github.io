@@ -1,6 +1,6 @@
 /* Dawgboard interface. Bundled after engine.js inside one function by build.py.
    Runs in a signed-in Brightspace (eLC) tab. Reads only; nothing leaves the browser. */
-const VERSION = '2.5.0';
+const VERSION = '2.5.1';
 const CHANNEL = 'stable';
 const ROOT_ID = 'dawgboard-root';
 const existing = document.getElementById(ROOT_ID);
@@ -8,6 +8,7 @@ if (existing) { if (existing.__close) existing.__close(); else existing.remove()
 
 const E = DawgEngine;
 const SEEDS = /*SEEDS*/{};
+/* Course colours. None is red: red marks the GPA and things that need attention, never a course. */
 const COLORS = ['var(--c1)', 'var(--c2)', 'var(--c3)', 'var(--c4)', 'var(--c5)', 'var(--c6)'];
 const DAYS_AHEAD = 45, DAYS_BACK = 21;
 /* API versions this was tested against. Used when the site still supports them.
@@ -26,7 +27,7 @@ const CSS = `
   * { box-sizing: border-box; }
   .wrap {
     --bg: rgba(246,246,248,.5); --card: rgba(255,255,255,.66); --edge: rgba(255,255,255,.75); --text: #111113; --sub: #5d5d63;
-    --c1: #BA0C2F; --c2: #111113; --c3: #8A8D8F; --c4: #554F47; --c5: #7A0019; --c6: #B5B8BA;
+    --c1: #111113; --c2: #007F87; --c3: #6B7A00; --c4: #6A3FA0; --c5: #1F5FA8; --c6: #8A8D8F;
     --sep: rgba(60,60,67,.12); --fill: rgba(120,120,128,.12); --blue: #BA0C2F; --green: #1E8E3E; --red: #BA0C2F;
     position: fixed; inset: 0; z-index: 2147483000; overflow-y: auto;
     background: var(--bg); -webkit-backdrop-filter: saturate(170%) blur(44px); backdrop-filter: saturate(170%) blur(44px);
@@ -34,8 +35,8 @@ const CSS = `
     -webkit-font-smoothing: antialiased; animation: fade .2s ease-out;
   }
   @media (prefers-color-scheme: dark) {
-    .wrap { --bg: rgba(10,10,12,.46); --card: rgba(30,30,33,.6); --edge: rgba(255,255,255,.16); --text: #fff; --sub: #c9c9ce; --sep: rgba(120,120,126,.5);
-            --c1: #F0344F; --c2: #FFFFFF; --c3: #9EA2A2; --c4: #D6D2C4; --c5: #FF8A9B; --c6: #6F7377;
+    .wrap { --bg: rgba(10,10,12,.46); --card: rgba(8,8,10,.84); --edge: rgba(255,255,255,.16); --text: #fff; --sub: #c9c9ce; --sep: rgba(120,120,126,.5);
+            --c1: #FFFFFF; --c2: #2CCBD6; --c3: #CBD63A; --c4: #C39BFF; --c5: #6FB1FF; --c6: #9EA2A2;
             --fill: rgba(120,120,128,.24); --blue: #F0344F; --green: #30D158; --red: #F0344F; }
   }
   @keyframes fade { from { opacity: 0 } to { opacity: 1 } }
