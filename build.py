@@ -69,8 +69,8 @@ def page(href, note):
 <title>Install Dawgboard</title>
 <link rel="icon" type="image/svg+xml" href="{ICON}">
 <style>
-  :root {{ color-scheme: light dark; --bg:#f2f2f7; --card:#fff; --text:#1c1c1e; --sub:#8e8e93; --blue:#007AFF; }}
-  @media (prefers-color-scheme: dark) {{ :root {{ --bg:#000; --card:#1c1c1e; --text:#fff; --sub:#98989f; --blue:#0A84FF; }} }}
+  :root {{ color-scheme: light dark; --bg:#f2f2f7; --card:#fff; --text:#1c1c1e; --sub:#8e8e93; --red:#BA0C2F; --link:#BA0C2F; }}
+  @media (prefers-color-scheme: dark) {{ :root {{ --bg:#000; --card:#1c1c1e; --text:#fff; --sub:#98989f; --red:#BA0C2F; --link:#F0344F; }} }}
   body {{ margin:0; background:var(--bg); color:var(--text);
          font:17px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",Arial,sans-serif; -webkit-font-smoothing:antialiased; }}
   main {{ max-width:560px; margin:0 auto; padding:72px 24px; }}
@@ -78,7 +78,7 @@ def page(href, note):
   h1 {{ font-size:40px; letter-spacing:-.02em; margin:0 0 6px; }}
   p.lead {{ color:var(--sub); margin:0 0 32px; }}
   .card {{ background:var(--card); border-radius:16px; padding:28px; text-align:center; }}
-  a.mark {{ display:inline-block; background:var(--blue); color:#fff; text-decoration:none; font-weight:600;
+  a.mark {{ display:inline-block; background:var(--red); color:#fff; text-decoration:none; font-weight:600;
            padding:12px 26px; border-radius:999px; cursor:grab; }}
   .hint {{ color:var(--sub); font-size:14px; margin:14px 0 0; }}
   ol {{ padding-left:22px; margin:32px 0 0; }}
@@ -92,19 +92,19 @@ def page(href, note):
   ul.tips {{ padding-left:22px; margin:0; }}
   b {{ font-weight:600; }}
   details {{ margin-top:28px; }}
-  summary {{ cursor:pointer; font-weight:600; color:var(--blue); margin-bottom:12px; }}
+  summary {{ cursor:pointer; font-weight:600; color:var(--link); margin-bottom:12px; }}
 </style>
 <main>
   <img class="logo" src="{ICON}" alt="" width="56" height="56">
   <h1>Dawgboard</h1>
   <p class="lead">Your eLC grades and upcoming work on one page.</p>
   <div class="card">
-    <a class="mark" href="{href}" onclick="alert('Drag this button to your bookmarks bar instead of clicking it.');return false;">🐾 Dawgboard</a>
+    <a class="mark" href="{href}" onclick="alert('Drag this button to your bookmarks bar instead of clicking it.');return false;">Dawgboard</a>
     <p class="hint">Drag this button onto your bookmarks bar.</p>
   </div>
   <ol>
     <li>Show the bookmarks bar: <kbd>Cmd</kbd> <kbd>Shift</kbd> <kbd>B</kbd> in Chrome or Safari.</li>
-    <li>Drag the blue button onto the bar. It keeps the paw print in its name, so it is easy to spot.</li>
+    <li>Drag the red button onto the bar.</li>
     <li>Sign in to eLC, then click the Dawgboard bookmark. Click it again, or press <kbd>Esc</kbd>, to close.</li>
   </ol>
   <p class="hint">{note}</p>
