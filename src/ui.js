@@ -1,6 +1,6 @@
 /* Dawgboard interface. Bundled after engine.js inside one function by build.py.
    Runs in a signed-in Brightspace (eLC) tab. Reads only; nothing leaves the browser. */
-const VERSION = '2.5.2';
+const VERSION = '2.5.3';
 const CHANNEL = 'stable';
 const ROOT_ID = 'dawgboard-root';
 const existing = document.getElementById(ROOT_ID);
@@ -8,7 +8,8 @@ if (existing) { if (existing.__close) existing.__close(); else existing.remove()
 
 const E = DawgEngine;
 const SEEDS = /*SEEDS*/{};
-/* Course colours. None is red: red marks the GPA and things that need attention, never a course. */
+/* Course colours: slightly muted blue, green, yellow, then purple, orange and teal if there are more courses.
+   Never red or white. Red marks the GPA and work that is due; everything else stays red, black and grey. */
 const COLORS = ['var(--c1)', 'var(--c2)', 'var(--c3)', 'var(--c4)', 'var(--c5)', 'var(--c6)'];
 const DAYS_AHEAD = 45, DAYS_BACK = 21;
 /* API versions this was tested against. Used when the site still supports them.
@@ -27,7 +28,7 @@ const CSS = `
   * { box-sizing: border-box; }
   .wrap {
     --bg: rgba(242,242,247,.88); --card: rgba(255,255,255,.66); --edge: rgba(255,255,255,.75); --text: #111113; --sub: #5d5d63;
-    --c1: #111113; --c2: #007F87; --c3: #6B7A00; --c4: #6A3FA0; --c5: #1F5FA8; --c6: #8A8D8F;
+    --c1: #2F6FC4; --c2: #3B8F4B; --c3: #B8931F; --c4: #7652B8; --c5: #C06A1F; --c6: #2E8F90; --later: #C9A227;
     --sep: rgba(60,60,67,.12); --fill: rgba(120,120,128,.12); --blue: #BA0C2F; --green: #1E8E3E; --red: #BA0C2F;
     position: fixed; inset: 0; z-index: 2147483000; overflow-y: auto;
     background: var(--bg); -webkit-backdrop-filter: saturate(180%) blur(28px); backdrop-filter: saturate(180%) blur(28px);
@@ -36,7 +37,7 @@ const CSS = `
   }
   @media (prefers-color-scheme: dark) {
     .wrap { --bg: rgba(0,0,0,.82); --card: rgba(8,8,10,.84); --edge: rgba(255,255,255,.16); --text: #fff; --sub: #c9c9ce; --sep: rgba(120,120,126,.5);
-            --c1: #FFFFFF; --c2: #2CCBD6; --c3: #CBD63A; --c4: #C39BFF; --c5: #6FB1FF; --c6: #9EA2A2;
+            --c1: #5B8FDB; --c2: #5FAE6B; --c3: #D9B84A; --c4: #9A7BD1; --c5: #D98B4A; --c6: #4FAFB0; --later: #E3BC3F;
             --fill: rgba(120,120,128,.24); --blue: #F0344F; --green: #30D158; --red: #F0344F; }
   }
   @keyframes fade { from { opacity: 0 } to { opacity: 1 } }
@@ -624,7 +625,7 @@ const eventRow = (e, group, now) => {
   const cls = 'row' + (e.done ? ' done' : late ? ' late' : soon ? ' soon' : '');
   const title = h('div', { class: 'title', title: e.title }, e.title);
   return h('div', { class: cls },
-    h('span', { class: 'bar', style: 'background:' + e.course.color }),
+    h('span', { class: 'bar', style: 'background:var(' + (group === 'Later' ? '--later' : '--red') + ')' }),
     h('div', { class: 'main' }, e.link ? h('a', { href: e.link }, title) : title,
       h('div', { class: 'meta' }, e.course.code + ' · ' + e.kind)),
     h('div', { class: 'when' }, h('div', { class: 't' }, timeText(e.when, group)),
