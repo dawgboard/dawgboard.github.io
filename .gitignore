@@ -1,0 +1,7 @@
+# Personal: your own course sections and your own build
+schemes/
+install.html
+build/
+# Built by the workflow, never committed
+dist/
+.DS_Store
