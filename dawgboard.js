@@ -40,6 +40,16 @@ const name = item.name.toLowerCase();
 for (const p of scheme.parts) {
 if (p.match && p.match.toLowerCase().split('|').some((t) => t.trim() && name.indexOf(t.trim()) !== -1)) return p.id;
 }
+/* Last resort for saved weights: an item whose name contains a part's name, such as a new
+"Interview Assignment 1" for the part "Interview Assignments". The longest part name wins. */
+if (scheme.source !== 'auto') {
+let best = null, len = 3;
+for (const p of scheme.parts) {
+const key = String(p.name || '').toLowerCase().split('(')[0].trim().replace(/s$/, '');
+if (key.length > len && name.indexOf(key) !== -1) { best = p.id; len = key.length; }
+}
+if (best) return best;
+}
 if (scheme.unit === 'pts' && /extra\s*credit|bonus/i.test(item.name)) return '__extra';
 return null;
 };
@@ -186,7 +196,7 @@ return { STD, scoreOf, buildItems, partOf, autoScheme, compute, validate, format
 if (typeof module !== 'undefined') module.exports = DawgEngine;
 /* Dawgboard interface. Bundled after engine.js inside one function by build.py.
 Runs in a signed-in Brightspace (eLC) tab. Reads only; nothing leaves the browser. */
-const VERSION = '2.2.0';
+const VERSION = '2.3.0';
 const CHANNEL = 'stable';
 const ROOT_ID = 'dawgboard-root';
 const existing = document.getElementById(ROOT_ID);
@@ -200,6 +210,7 @@ le must be 1.82 or later: older versions refuse students their own assignment su
 const PIN = { lp: '1.30', le: '1.82' };
 const PDFJS = 'https://s.brightspace.com/lib/pdf.js/4.10.38/legacy/build/';
 const KEY = 'dawgboard:v1';
+const CACHE = 'dawgboard:cache';
 const GPA = { 'A': 4.0, 'A-': 3.7, 'B+': 3.3, 'B': 3.0, 'B-': 2.7, 'C+': 2.3, 'C': 2.0, 'C-': 1.7, 'D': 1.0, 'F': 0.0 };
 const DEFAULT_CREDITS = 3;
 const isLetter = (l) => Object.prototype.hasOwnProperty.call(GPA, l);
@@ -296,6 +307,15 @@ textarea { width: 100%; min-height: 150px; resize: vertical; font: 12px/1.4 ui-m
 .irow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(120px, 190px); gap: 10px; align-items: center; margin-bottom: 8px; font-size: 14px; }
 .irow span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .irow small { color: var(--sub); margin-left: 6px; }
+ol.steps { margin: 0; padding-left: 22px; }
+ol.steps li { margin: 14px 0; }
+ol.steps li > button { margin-top: 8px; }
+.rv { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.rv b { font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.chk { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--sub); margin-top: 10px; }
+.chk input { width: 18px; height: 18px; accent-color: var(--blue); }
+.pad .warn { color: var(--red); font-weight: 600; }
+.pad .lead { color: var(--text); font-weight: 600; font-size: 17px; margin-bottom: 4px; }
 .msg { font-size: 13px; font-weight: 600; margin: 10px 0 0; color: var(--text); }
 .empty { padding: 22px 16px; color: var(--sub); text-align: center; }
 .note { color: var(--sub); font-size: 12px; margin: 12px 16px 0; }
@@ -336,12 +356,15 @@ let d = {};
 try { d = JSON.parse(localStorage.getItem(KEY)) || {}; } catch (_) { d = {}; }
 d.schemes = d.schemes || {}; d.skip = d.skip || {}; d.hidden = d.hidden || {};
 d.credits = d.credits || {}; d.extra = Array.isArray(d.extra) ? d.extra : [];
+d.banner = d.banner ? 1 : 0;
 return d;
 })();
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(store)); } catch (_) { /* storage blocked */ } };
 let data = null;          /* { courses, events, now } */
 let editing = null;       /* { c, draft, box, msg } while the weights editor is open */
 let settings = null;      /* { box, msg } while backup and restore is open */
+let setup = null;         /* one-paste setup for every course */
+let status = '';          /* shown beside the summary while saved results are on screen */
 const openCards = new Set();
 const whatIf = {};
 const courseLabel = (name) => {
@@ -381,7 +404,7 @@ const ok = (p.SupportedVersions || []).indexOf(PIN[p.ProductCode]) !== -1;
 if (p.ProductCode === 'lp' && !ok) lp = p.LatestVersion;
 if (p.ProductCode === 'le' && !ok) le = p.LatestVersion;
 }
-await api(`/d2l/api/lp/${lp}/users/whoami`);
+const me = await api(`/d2l/api/lp/${lp}/users/whoami`);
 const enr = [];
 let bookmark = '';
 for (let i = 0; i < 10; i++) {
@@ -397,7 +420,7 @@ let cur = ok.filter((e) => e.Access.EndDate && new Date(e.Access.EndDate) > now 
 (!e.Access.StartDate || new Date(e.Access.StartDate) <= now));
 if (!cur.length) cur = ok;
 const courses = cur.map((e, i) => Object.assign(courseLabel(e.OrgUnit.Name || ''), {
-id: String(e.OrgUnit.Id), color: COLORS[i % COLORS.length], items: [], cats: [], system: '', events: [], posted: '', syllabus: null,
+id: String(e.OrgUnit.Id), color: COLORS[i % COLORS.length], items: [], cats: [], system: '', events: [], posted: '', syllabus: null, gradeError: '', calError: false,
 }));
 const from = new Date(now.getTime() - DAYS_BACK * 864e5); from.setHours(0, 0, 0, 0);
 const to = new Date(now.getTime() + DAYS_AHEAD * 864e5);
@@ -417,6 +440,12 @@ c.events = list(val(r[4], []));
 const fin = val(r[5], null);
 c.posted = fin && fin.DisplayedGrade ? String(fin.DisplayedGrade).trim() : '';
 c.syllabus = findSyllabus(val(r[6], null));
+const failed = (x) => x.status === 'rejected' && !(x.reason && x.reason.status === 404);
+if (failed(r[0])) {
+c.gradeError = r[0].reason && r[0].reason.status === 403 ? 'This course does not share its gradebook with students.'
+: 'Could not load grades for this course. Press Refresh to try again.';
+}
+c.calError = failed(r[4]);
 }));
 const best = new Map();
 for (const c of courses) for (const e of c.events) {
@@ -447,7 +476,24 @@ e.done = list(await api(`/d2l/api/le/${le}/${e.course.id}/dropbox/folders/${e.fo
 e.checked = true;
 } catch (_) { /* unknown: never call it overdue on a failed check */ }
 }));
-return { courses, events, now };
+courses.forEach((c) => { delete c.events; });
+return { courses, events, now, user: String(me.Identifier || ''), api: { lp, le } };
+};
+const putCache = (d) => {
+try {
+sessionStorage.setItem(CACHE, JSON.stringify({ user: d.user, at: d.now.getTime(), api: d.api, courses: d.courses,
+events: d.events.map((e) => Object.assign({}, e, { course: e.course.id, when: e.when.getTime() })) }));
+} catch (_) { /* storage blocked or full */ }
+};
+const getCache = (user) => {
+try {
+const c = JSON.parse(sessionStorage.getItem(CACHE));
+if (!user || !c || c.user !== user || Date.now() - c.at > 12 * 36e5) return null;
+const byId = {};
+c.courses.forEach((x) => { byId[x.id] = x; });
+return { user, api: c.api, now: new Date(), at: c.at, courses: c.courses,
+events: c.events.filter((e) => byId[e.course]).map((e) => Object.assign(e, { course: byId[e.course], when: new Date(e.when) })) };
+} catch (_) { return null; }
 };
 const unzipEntry = async (buf, wanted) => {
 const dv = new DataView(buf.buffer);
@@ -527,6 +573,43 @@ c.items.length ? c.items.map((it) => [it.id, it.name, it.catId || '-', it.max ==
 'Syllabus text:',
 text || '(Dawgboard could not read the syllabus file. Paste or attach the syllabus here.)',
 ].join('\n');
+const GRADING = /grading|grade scale|final grade|percent|\d\s?%|points|weight|drop|extra credit|bonus|curve|credit hours?|credits/gi;
+const excerpt = (text) => {
+const spans = [];
+let m;
+GRADING.lastIndex = 0;
+while ((m = GRADING.exec(text))) {
+const a = Math.max(0, m.index - 250), b = Math.min(text.length, m.index + 400);
+if (spans.length && a <= spans[spans.length - 1][1]) spans[spans.length - 1][1] = b; else spans.push([a, b]);
+}
+const out = spans.map((x) => text.slice(x[0], x[1]).trim()).join('\n[...]\n');
+return (out.length >= 300 ? out : text).slice(0, 7000);
+};
+const buildSetupPrompt = (rows) => [
+'You are setting up a grade calculator for a college student. For each course below, read the syllabus excerpt and work out exactly how the final grade is calculated.',
+'Reply with ONLY one JSON object and no commentary. Use each course id exactly as given as a key:',
+'{"<course id>":{"credits":3,"unit":"pct","scale":[[93,"A"],[90,"A-"]],"notes":"","parts":[{"name":"Exams","weight":45,"cats":[],"items":[],"drop":0,"count":3,"bonus":false}]}}',
+'Rules:',
+'- credits: the course credit hours if the syllabus states them, otherwise leave it out.',
+'- unit is "pct" when the syllabus gives percentages (weights should total 100), or "pts" when it gives points (weight is the points for that part).',
+'- One part per graded component. If a component has pieces with their own weights, make each piece its own part.',
+'- cats: category ids from that course\'s gradebook list whose items all belong to the part. items: ids of individual items that belong to the part. Copy ids exactly. Leave both empty when nothing in the gradebook matches yet.',
+'- count: how many graded items the part will have by the end of the term, or 0 if unknown. drop: how many of the lowest scores are dropped.',
+'- bonus: true for extra credit that adds to the total.',
+'- scale: the letter grade cutoffs from the syllabus, highest first.',
+'- notes: one short sentence on any rule this format cannot express, otherwise empty.',
+'- If a course has no syllabus text and nothing attached for it, leave that course out.',
+'',
+].concat(rows.map((r) => [
+'=== COURSE ' + r.c.id + ': ' + r.c.code + ' ' + r.c.title + ' ===',
+'Gradebook categories (id | name):',
+r.c.cats.length ? r.c.cats.map((k) => k.Id + ' | ' + k.Name).join('\n') : '(none)',
+'Gradebook items (id | name | category id | max points):',
+r.c.items.length ? r.c.items.map((it) => [it.id, it.name, it.catId || '-', it.max == null ? '-' : it.max].join(' | ')).join('\n') : '(none)',
+'Syllabus excerpt:',
+r.text || '(No syllabus text could be read for this course. If you have the syllabus, paste or attach it here.)',
+'',
+].join('\n'))).join('\n');
 const dayStart = (d) => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; };
 const dayGap = (when, now) => Math.round((dayStart(when) - dayStart(now)) / 864e5);
 const groupOf = (when, now) => {
@@ -591,6 +674,7 @@ return h('div', { class: 'item' }, h('span', { class: 'n', title: p.name }, p.na
 h('span', { class: 'v' }, input, trim(p.weight) + (p.dyn ? ' pts' : unit), h('b', null, p.score == null ? '–' : one(p.score * 100))));
 });
 const lines = [];
+if (c.gradeError) lines.push(h('p', { class: 'hint warn' }, c.gradeError));
 if (r.left) {
 const t = r.targets.map((x) => x.need <= 0 ? x.letter + ' is locked in' : x.letter + ' needs ' + Math.ceil(x.need) + '%');
 lines.push(h('p', { class: 'hint' }, 'Still to come: ' + trim(r.left) + unit + (t.length ? '. ' + t.join(', ') + ' on it.' : '.')));
@@ -664,6 +748,7 @@ details.addEventListener('toggle', () => { if (details.open) openCards.add('gpa'
 return h('div', { class: 'card gpa' }, details);
 };
 const render = () => {
+if (setup) return renderSetup();
 if (settings) return renderSettings();
 if (editing) return renderEditor();
 const { courses, events, now } = data;
@@ -677,7 +762,7 @@ const bits = [];
 if (overdue.length) bits.push(overdue.length + ' overdue');
 if (nToday) bits.push(nToday + ' due today');
 if (nWeek) bits.push(nWeek + ' due this week');
-summary.textContent = bits.length ? bits.join(', ') : 'Nothing due. Enjoy it.';
+summary.textContent = (bits.length ? bits.join(', ') : 'Nothing due. Enjoy it.') + (status ? ' \u00b7 ' + status : '');
 const upcoming = h('section', null, h('h2', null, 'Upcoming'));
 if (overdue.length) {
 upcoming.append(h('h3', { class: 'alert' }, 'Overdue'), h('div', { class: 'card' }, overdue.map((e) => eventRow(e, 'Overdue', now))));
@@ -689,7 +774,18 @@ for (const name of ['Today', 'Tomorrow', 'This Week', 'Later']) {
 const rows = current.filter((e) => groupOf(e.when, now) === name);
 if (rows.length) upcoming.append(h('h3', null, name), h('div', { class: 'card' }, rows.map((e) => eventRow(e, name, now))));
 }
+const noDates = courses.filter((c) => c.calError).map((c) => c.code);
+if (noDates.length) upcoming.append(h('p', { class: 'note' }, 'Could not load due dates for ' + noDates.join(', ') + '. Press Refresh to try again.'));
 const grades = h('section', null, h('h2', null, 'Grades'));
+const estimates = courses.filter((c) => c.items.length && schemeFor(c).source === 'auto').length;
+if (estimates && !store.banner) {
+grades.append(h('div', { class: 'card pad' },
+h('p', { class: 'lead' }, 'Get your real grades'),
+h('p', null, estimates + (estimates === 1 ? ' course is an estimate.' : ' courses are estimates.') + ' Set up syllabus weights for all of them with one copy and paste.'),
+h('div', { class: 'actions' },
+h('button', { type: 'button', class: 'primary', onclick: openSetup }, 'Set up my courses'),
+h('button', { type: 'button', onclick: () => { store.banner = 1; save(); render(); } }, 'Not now'))));
+}
 if (!courses.length) grades.append(h('div', { class: 'card' }, h('div', { class: 'empty' }, 'No current courses found.')));
 const cards = courses.map(courseCard);
 grades.append(gpaCard(courses), ...cards);
@@ -697,6 +793,7 @@ grades.append(
 h('p', { class: 'note' }, 'Standing counts graded work only. "Syllabus" uses weights you saved; "Estimate" adds up the gradebook and can differ from your official grade.'),
 h('p', { class: 'note' }, 'Dawgboard ' + VERSION + (CHANNEL === 'beta' ? ' beta' : '') + '. Not affiliated with UGA or D2L. Your data stays in this browser.'),
 h('div', { class: 'tools', style: 'padding-left:16px' },
+h('button', { type: 'button', onclick: openSetup }, 'Set up courses from syllabi'),
 h('button', { type: 'button', onclick: () => { settings = { box: '', msg: '' }; render(); } }, 'Back up or restore settings')));
 body.replaceChildren(h('div', { class: 'grid' }, upcoming, grades));
 };
@@ -803,6 +900,115 @@ h('h3', null, 'Gradebook items'),
 h('div', { class: 'card pad' },
 c.items.length ? c.items.map(itemRow) : h('p', { style: 'margin:0' }, 'This course has no gradebook items yet.'))))));
 };
+const openSetup = async () => {
+const want = data.courses.filter((c) => schemeFor(c).source === 'auto');
+const st = setup = { stage: 'prompt', prompt: '', reply: '', msg: 'Reading your syllabi…', busy: true, showPrompt: false, results: [],
+rows: (want.length ? want : data.courses).map((c) => ({ c, text: '' })) };
+render();
+await Promise.all(st.rows.map(async (r) => { try { r.text = excerpt(await syllabusText(r.c)); } catch (_) { r.text = ''; } }));
+if (setup !== st) return;
+st.prompt = buildSetupPrompt(st.rows);
+st.busy = false;
+const missing = st.rows.filter((r) => !r.text).map((r) => r.c.code);
+st.msg = missing.length ? 'No syllabus could be read for ' + missing.join(', ') + '. Attach those syllabi to your AI message.' : '';
+render();
+};
+const readReply = (st) => {
+const a = st.reply.indexOf('{'), b = st.reply.lastIndexOf('}');
+if (a < 0 || b <= a) throw new Error('No weights found. Paste the AI’s whole reply.');
+let obj = JSON.parse(st.reply.slice(a, b + 1));
+if (obj && Array.isArray(obj.parts) && st.rows.length === 1) obj = { [st.rows[0].c.id]: obj };
+const results = st.rows.map((row) => {
+const c = row.c, raw = obj && obj[c.id];
+const res = { c, scheme: null, credits: null, issues: [], use: false, result: null };
+if (!raw || typeof raw !== 'object') { res.issues.push('The AI left this course out.'); return res; }
+try { res.scheme = E.validate(raw); } catch (e) { res.issues.push(e.message); return res; }
+const cr = Number(raw.credits);
+if (isFinite(cr) && cr > 0 && cr <= 12) res.credits = cr;
+const total = res.scheme.parts.filter((p) => !p.bonus).reduce((n, p) => n + (p.weight || 0), 0);
+if (res.scheme.unit === 'pct' && Math.abs(total - 100) > 0.5) res.issues.push('Weights total ' + trim(total) + '%, not 100%.');
+res.result = E.compute(res.scheme, c.items, { skip: store.skip[c.id] });
+if (res.result.unassigned.length) res.issues.push('Not counted: ' + res.result.unassigned.map((u) => u.name).join(', ') + '.');
+if (res.result.pct == null && c.items.some((it) => it.score)) res.issues.push('None of your posted grades matched a part.');
+res.use = true;
+return res;
+});
+if (!results.some((r) => r.scheme)) throw new Error('None of your courses were in that reply.');
+st.results = results;
+};
+const renderSetup = () => {
+const st = setup;
+const redraw = (msg) => { st.msg = msg || ''; renderSetup(); };
+const done = () => { setup = null; render(); };
+const top = (title, right) => h('div', { class: 'top', style: 'margin-bottom:16px' }, h('h2', { style: 'margin:0' }, title), h('div', { class: 'actions' }, right));
+if (st.stage === 'review') {
+summary.textContent = 'Check the weights, then save';
+const n = st.results.filter((r) => r.use && r.scheme).length;
+const saveAll = () => {
+st.results.forEach((r) => {
+if (!r.use || !r.scheme) return;
+store.schemes[r.c.id] = r.scheme;
+if (r.credits != null) store.credits[r.c.id] = r.credits;
+delete whatIf[r.c.id];
+});
+store.banner = 1; save(); done();
+};
+body.replaceChildren(h('div', null,
+top('Review', [
+h('button', { type: 'button', onclick: () => { st.stage = 'prompt'; redraw(); } }, 'Back'),
+h('button', { type: 'button', class: 'primary', disabled: !n, onclick: saveAll }, 'Save ' + n + (n === 1 ? ' course' : ' courses'))]),
+st.results.map((r) => {
+const unit = r.scheme && r.scheme.unit === 'pts' ? ' pts' : '%';
+return h('div', { class: 'card pad' },
+h('div', { class: 'rv' }, h('div', { class: 'title' }, r.c.code + (r.c.title ? ' · ' + r.c.title : '')),
+h('b', { style: 'color:' + r.c.color }, r.result && r.result.pct != null ? one(r.result.pct) + ' ' + r.result.letter : '–')),
+r.scheme && h('p', { style: 'margin:6px 0 0' }, r.scheme.parts.map((p) => p.name + ' ' + (p.bonus ? '(extra credit)' : trim(p.weight) + unit)).join(', ')
++ (r.credits != null ? '. ' + trim(r.credits) + ' credit hours.' : '.')),
+r.issues.map((x) => h('p', { class: 'warn', style: 'margin:6px 0 0' }, x)),
+r.scheme && h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: r.use, onchange: (e) => { r.use = e.target.checked; redraw(); } }), 'Use these weights'));
+}),
+h('p', { class: 'note' }, 'Compare each line with your syllabus. Anything wrong can be fixed after saving with Edit weights on the course card.')));
+return;
+}
+summary.textContent = 'Set up your courses';
+const reply = h('textarea', { 'aria-label': 'AI reply', placeholder: 'Paste the AI’s whole reply here.', oninput: (e) => { st.reply = e.target.value; } });
+reply.value = st.reply;
+const promptBox = st.showPrompt && h('textarea', { 'aria-label': 'Prompt', readonly: true, style: 'margin-top:10px' });
+if (promptBox) promptBox.value = st.prompt;
+const copy = async () => {
+try { await navigator.clipboard.writeText(st.prompt); redraw('Copied. Now paste it into your AI chat.'); }
+catch (_) { st.showPrompt = true; redraw('Select the text below and press Cmd+C to copy it.'); }
+};
+const review = () => {
+try { readReply(st); st.stage = 'review'; redraw(); }
+catch (e) { redraw(e instanceof SyntaxError ? 'That reply is not valid weights. Ask the AI: "Reply with only the JSON object, nothing else."' : e.message); }
+};
+body.replaceChildren(h('div', null,
+top('Set up my courses', h('button', { type: 'button', onclick: done }, 'Cancel')),
+h('div', { class: 'card pad' },
+h('p', null, st.busy ? 'Reading your syllabi and gradebooks…' : 'A prompt is ready for ' + st.rows.map((r) => r.c.code).join(', ') + '. It has the grading sections of your syllabi and your gradebook item names, never your scores.'),
+h('ol', { class: 'steps' },
+h('li', null, 'Copy the prompt.', h('div', null, h('button', { type: 'button', class: 'primary', disabled: st.busy, onclick: copy }, 'Copy prompt')), promptBox),
+h('li', null, 'Paste it into any AI chat (Claude, ChatGPT, Gemini) and send it.'),
+h('li', null, 'Paste the AI’s reply below.', h('div', { style: 'margin-top:8px' }, reply),
+h('div', null, h('button', { type: 'button', class: 'primary', disabled: st.busy, onclick: review }, 'Review')))),
+st.msg && h('p', { class: 'msg', role: 'status' }, st.msg))));
+};
+const debugInfo = () => JSON.stringify({
+dawgboard: VERSION, channel: CHANNEL, api: data.api, browser: navigator.userAgent,
+saved: { schemes: Object.keys(store.schemes).length, excluded: Object.keys(store.skip).length, extraCourses: store.extra.length },
+events: data.events.reduce((n, e) => { n[e.kind] = (n[e.kind] || 0) + 1; return n; }, {}),
+courses: data.courses.map((c, i) => {
+const s = schemeFor(c), r = E.compute(s, c.items, { skip: store.skip[c.id] });
+return { course: i + 1, gradingSystem: c.system, weights: s.source, unit: s.unit, standing: r.pct == null ? 'none' : 'ok',
+notCounted: r.unassigned.length, zeros: r.zeros.length, gradeError: !!c.gradeError, dueDateError: !!c.calError, postedFinal: !!c.posted,
+syllabus: c.syllabus ? (c.syllabus.url.split('?')[0].split('.').pop() || 'unknown').toLowerCase().slice(0, 8) : 'none',
+categories: c.cats.map((k) => ({ drop: k.NumberOfLowestToDrop || 0, hasWeight: k.Weight != null, excluded: !!k.ExcludeFromFinalGrade })),
+items: c.items.map((it) => ({ category: it.catId ? c.cats.findIndex((k) => String(k.Id) === it.catId) + 1 : 0, max: it.max,
+bonus: it.bonus, excluded: it.excluded, grade: it.score ? 'number' : it.shown ? 'text' : 'none' })),
+parts: s.parts.map((p) => ({ weight: p.weight, drop: p.drop || 0, count: p.count || 0, bonus: !!p.bonus, auto: !!p.dyn, categories: (p.cats || []).length, text: !!p.match })) };
+}),
+}, null, 1);
 /* Accepts a full backup, one exported course, or a plain { courseId: weights } bundle.
 Everything is validated first, so a bad paste changes nothing. */
 const applyBackup = (obj) => {
@@ -855,22 +1061,33 @@ h('p', null, 'Your syllabus weights, excluded grades, hidden items and credit ho
 h('div', { class: 'actions' },
 h('button', { type: 'button', onclick: () => { st.box = JSON.stringify({ dawgboard: 1, backup: store }, null, 1); redraw('Backup ready. Copy it somewhere safe.'); } }, 'Create backup'),
 h('button', { type: 'button', onclick: copy }, 'Copy box'),
-h('button', { type: 'button', class: 'primary', onclick: restore }, 'Restore from box')),
+h('button', { type: 'button', class: 'primary', onclick: restore }, 'Restore from box'),
+h('button', { type: 'button', onclick: () => { st.box = debugInfo(); redraw('Debug info ready. It describes how your gradebooks are built, with no names or scores. Send it to whoever is helping you.'); } }, 'Create debug info')),
 h('div', { style: 'margin-top:12px' }, box),
 st.msg && h('p', { class: 'msg', role: 'status' }, st.msg))));
 };
 const refresh = async () => {
-editing = null; settings = null;
+editing = null; settings = null; setup = null; status = '';
 summary.textContent = '';
 body.replaceChildren(h('div', { class: 'state' }, h('div', { class: 'spinner' }), 'Fetching your courses'));
+const idle = () => !editing && !settings && !setup;
+let shown = false;
 try {
-data = await load();
-render();
+const me = await api(`/d2l/api/lp/${PIN.lp}/users/whoami`);
+const cached = getCache(String(me.Identifier || ''));
+if (cached) { data = cached; status = 'Updating…'; shown = true; render(); }
+} catch (_) { /* the full load below reports the real problem */ }
+try {
+const fresh = await load();
+putCache(fresh);
+data = fresh; status = '';
+if (idle()) render();
 } catch (e) {
 const msg = e.status === 401 || e.status === 403 ? 'Sign in to eLC, then open Dawgboard again.'
 : e.status === 404 ? 'Open Dawgboard from an eLC page.'
 : 'Could not load your data (' + e.message + ').';
-body.replaceChildren(h('div', { class: 'state' }, msg));
+if (shown && e.status !== 401 && e.status !== 403) { status = 'Could not refresh. Showing saved results.'; if (idle()) render(); }
+else { data = null; body.replaceChildren(h('div', { class: 'state' }, msg)); }
 }
 };
 const host = document.createElement('div');
@@ -886,7 +1103,7 @@ root.append(h('style', null, CSS));
 const prevOverflow = document.documentElement.style.overflow;
 const onKey = (e) => {
 if (e.key !== 'Escape') return;
-if (editing || settings) { editing = null; settings = null; render(); } else close();
+if (editing || settings || setup) { editing = null; settings = null; setup = null; if (data) render(); } else close();
 };
 const close = () => {
 document.removeEventListener('keydown', onKey, true);
