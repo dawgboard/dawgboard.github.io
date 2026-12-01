@@ -28,8 +28,10 @@ engine = (here / "src" / "engine.js").read_text(encoding="utf-8")
 ui = (here / "src" / "ui.js").read_text(encoding="utf-8")
 version = re.search(r"const VERSION = '([^']+)'", ui).group(1)
 
-if subprocess.run(["node", "--test", str(here / "test")], capture_output=True).returncode != 0:
-    sys.exit("Tests failed, so nothing was built. Run: node --test test/")
+# Name the test files: older Node versions do not accept a folder here.
+tests = sorted(str(p) for p in (here / "test").glob("*.test.js"))
+if not tests or subprocess.run(["node", "--test", *tests], capture_output=True).returncode != 0:
+    sys.exit("Tests failed, so nothing was built. Run: node --test test/*.test.js")
 
 
 def bundle(seeds, channel="stable"):

@@ -55,7 +55,7 @@ rules the parts model cannot express (they go in the course note).
 | `src/engine.js` | Grade maths, no browser code. Tested. |
 | `src/ui.js` | The interface and all eLC requests. |
 | `schemes/*.json` | Syllabus weights built into your own copy, keyed by eLC course id. Per term. |
-| `test/` | `node --test test/`. Engine maths, a full page render from sample data, and a read-only check. |
+| `test/` | `node --test test/*.test.js`. Engine maths, a full page render from sample data, and a read-only check. |
 | `build.py` | `python3 build.py` rebuilds everything. |
 | `dist/` | Local build output. Not committed; the workflow builds the live site. |
 | `.github/workflows/release.yml` | Tests, then builds and deploys the site. |
