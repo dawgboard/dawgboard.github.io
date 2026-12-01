@@ -42,6 +42,13 @@ browser, per course. A gradebook item added later joins the part whose name it c
   only shown to the same signed-in user.
 - A course that fails to load says so on its own card. **Create debug info** (under settings) describes how
   the gradebooks are built, with no names, ids or scores, for reporting a problem.
+- **New grades are flagged for a day.** Dawgboard keeps a fingerprint of each posted grade in the browser, never the
+  grade itself, and nothing is flagged the first time a course is seen.
+- **Term changes:** between terms it keeps showing the term that just ended. When your course list changes, settings
+  for courses that left are archived (restorable from the settings page) and the setup banner returns.
+- **Fewer requests:** how a gradebook is set up, where the syllabus is and which assignments are already submitted are
+  remembered for a day, so a normal open makes about 21 requests for four courses instead of 35. Refresh asks for
+  everything again. Each request has a timeout and at most one retry.
 - **Back up or restore settings** (bottom of the page) moves weights, exclusions and credit hours between browsers.
   Restore also accepts a classmate's export or a `{ courseId: weights }` bundle such as a file from `schemes/`.
 

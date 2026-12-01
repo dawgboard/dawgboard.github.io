@@ -132,6 +132,8 @@ const CSS = `
   .chk input { width: 18px; height: 18px; accent-color: var(--blue); }
   .pad .warn { color: var(--red); font-weight: 600; }
   .pad .lead { color: var(--text); font-weight: 600; font-size: 17px; margin-bottom: 4px; }
+  .pill { display: inline-block; margin-left: 8px; padding: 1px 7px; border-radius: 999px; background: var(--blue); color: #fff;
+          font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; vertical-align: 1px; }
   .msg { font-size: 13px; font-weight: 600; margin: 10px 0 0; color: var(--text); }
   .empty { padding: 22px 16px; color: var(--sub); text-align: center; }
   .note { color: var(--sub); font-size: 12px; margin: 12px 16px 0; }
@@ -157,15 +159,31 @@ const h = (tag, attrs, ...kids) => {
 };
 
 /* The only network call in Dawgboard. It can read eLC's API and course files on this site, and nothing else. */
-const readOnly = (path, accept) => {
+const readOnly = (path, accept, ms) => {
   const u = new URL(path, location.origin);
   if (u.origin !== location.origin || !/^\/(d2l\/api|content)\//.test(u.pathname)) throw new Error('Blocked request.');
-  return fetch(u.href, { method: 'GET', credentials: 'include', headers: accept ? { Accept: accept } : {} });
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), ms || 12000);
+  return fetch(u.href, { method: 'GET', credentials: 'include', headers: accept ? { Accept: accept } : {}, signal: stop.signal })
+    .finally(() => clearTimeout(timer));
 };
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+let requests = 0;         /* requests made by the latest load, shown in debug info */
+/* One retry, and only for a dropped connection, a timeout or a server error. Never a loop. */
 const api = async (path) => {
-  const r = await readOnly(path, 'application/json');
-  if (!r.ok) { const e = new Error('HTTP ' + r.status); e.status = r.status; throw e; }
-  return r.json();
+  for (let attempt = 0; ; attempt++) {
+    let r;
+    requests++;
+    try { r = await readOnly(path, 'application/json'); }
+    catch (e) {
+      if (attempt || e.message === 'Blocked request.') throw (e.message === 'Blocked request.' ? e : new Error('eLC did not respond'));
+      await pause(700);
+      continue;
+    }
+    if (r.status >= 500 && !attempt) { await pause(700); continue; }
+    if (!r.ok) { const e = new Error('HTTP ' + r.status); e.status = r.status; throw e; }
+    return r.json();
+  }
 };
 const list = (x) => Array.isArray(x) ? x : (x && (x.Objects || x.Items)) || [];
 const trim = (n) => String(Math.round(n * 100) / 100);
@@ -178,8 +196,19 @@ const store = (() => {
   d.schemes = d.schemes || {}; d.skip = d.skip || {}; d.hidden = d.hidden || {};
   d.credits = d.credits || {}; d.extra = Array.isArray(d.extra) ? d.extra : [];
   d.banner = d.banner ? 1 : 0;
+  d.seen = d.seen || {}; d.names = d.names || {}; d.archive = Array.isArray(d.archive) ? d.archive : []; d.notice = d.notice || '';
   return d;
 })();
+/* Things about a course that rarely change (how its gradebook is set up, where its syllabus is), plus
+   assignments already known to be submitted. Kept for a day so most opens ask eLC for far less. No grades. */
+const SLOW = 'dawgboard:slow', SLOW_MS = 24 * 36e5;
+const slow = (() => {
+  let d = {};
+  try { d = JSON.parse(localStorage.getItem(SLOW)) || {}; } catch (_) { d = {}; }
+  d.c = d.c || {}; d.done = d.done || {};
+  return d;
+})();
+const saveSlow = () => { try { localStorage.setItem(SLOW, JSON.stringify(slow)); } catch (_) { /* storage blocked */ } };
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(store)); } catch (_) { /* storage blocked */ } };
 
 let data = null;          /* { courses, events, now } */
@@ -223,14 +252,19 @@ const schemeFor = (c) => {
   return E.autoScheme(c.items, c.cats, c.system);
 };
 
-const load = async () => {
+const load = async (known, force) => {
+  requests = 0;
+  const recent = (x) => !force && x && Date.now() - x.at < SLOW_MS;
   let lp = PIN.lp, le = PIN.le;
-  for (const p of await api('/d2l/api/versions/')) {
-    const ok = (p.SupportedVersions || []).indexOf(PIN[p.ProductCode]) !== -1;
-    if (p.ProductCode === 'lp' && !ok) lp = p.LatestVersion;
-    if (p.ProductCode === 'le' && !ok) le = p.LatestVersion;
+  if (recent(slow.v)) { lp = slow.v.lp; le = slow.v.le; } else {
+    for (const p of await api('/d2l/api/versions/')) {
+      const ok = (p.SupportedVersions || []).indexOf(PIN[p.ProductCode]) !== -1;
+      if (p.ProductCode === 'lp' && !ok) lp = p.LatestVersion;
+      if (p.ProductCode === 'le' && !ok) le = p.LatestVersion;
+    }
+    slow.v = { at: Date.now(), lp, le };
   }
-  const me = await api(`/d2l/api/lp/${lp}/users/whoami`);
+  const me = known && lp === PIN.lp ? known : await api(`/d2l/api/lp/${lp}/users/whoami`);
 
   const enr = [];
   let bookmark = '';
@@ -244,8 +278,16 @@ const load = async () => {
 
   const now = new Date();
   const ok = enr.filter((e) => e.Access && e.Access.IsActive && e.Access.CanAccess);
-  let cur = ok.filter((e) => e.Access.EndDate && new Date(e.Access.EndDate) > now &&
-    (!e.Access.StartDate || new Date(e.Access.StartDate) <= now));
+  /* This term's courses. Between terms, keep showing the term that just ended (so final grades stay visible)
+     until a new term's courses start, instead of falling back to every course ever taken. */
+  const started = (e) => !e.Access.StartDate || new Date(e.Access.StartDate) <= now;
+  const ends = (e) => new Date(e.Access.EndDate).getTime();
+  const dated = ok.filter((e) => e.Access.EndDate && started(e));
+  let cur = dated.filter((e) => ends(e) > now.getTime());
+  if (!cur.length && dated.length) {
+    const last = Math.max.apply(null, dated.map(ends));
+    cur = dated.filter((e) => last - ends(e) < 45 * 864e5);
+  }
   if (!cur.length) cur = ok;
 
   const courses = cur.map((e, i) => Object.assign(courseLabel(e.OrgUnit.Name || ''), {
@@ -259,10 +301,12 @@ const load = async () => {
 
   await Promise.all(courses.map(async (c) => {
     const base = `/d2l/api/le/${le}/${c.id}`;
+    const kept = recent(slow.c[c.id]) ? slow.c[c.id] : null;
     const r = await Promise.allSettled([
-      api(base + '/grades/values/myGradeValues/'), api(base + '/grades/'), api(base + '/grades/categories/'),
-      api(base + '/grades/setup/'), api(base + '/calendar/events/myEvents/?' + range),
-      api(base + '/grades/final/values/myGradeValue'), api(base + '/content/toc'),
+      api(base + '/grades/values/myGradeValues/'), api(base + '/grades/'),
+      kept ? kept.cats : api(base + '/grades/categories/'), kept ? { GradingSystem: kept.system } : api(base + '/grades/setup/'),
+      api(base + '/calendar/events/myEvents/?' + range), api(base + '/grades/final/values/myGradeValue'),
+      kept ? null : api(base + '/content/toc'),
     ]);
     c.items = E.buildItems(list(val(r[1], [])), list(val(r[0], [])));
     c.cats = list(val(r[2], []));
@@ -270,7 +314,16 @@ const load = async () => {
     c.events = list(val(r[4], []));
     const fin = val(r[5], null);
     c.posted = fin && fin.DisplayedGrade ? String(fin.DisplayedGrade).trim() : '';
-    c.syllabus = findSyllabus(val(r[6], null));
+    c.syllabus = kept ? kept.syllabus : findSyllabus(val(r[6], null));
+    /* A grade item in a category the saved copy has never heard of means the gradebook changed: ask again. */
+    if (kept && c.items.some((it) => it.catId && !c.cats.some((k) => String(k.Id) === it.catId))) {
+      try { c.cats = list(await api(base + '/grades/categories/')); kept.cats = null; } catch (_) { /* keep the saved copy */ }
+    }
+    if (!kept ? r[2].status === 'fulfilled' && r[3].status === 'fulfilled' && r[6].status === 'fulfilled' : !kept.cats) {
+      const cats = c.cats.map((k) => ({ Id: k.Id, Name: k.Name, Weight: k.Weight == null ? null : k.Weight,
+        NumberOfLowestToDrop: k.NumberOfLowestToDrop || 0, ExcludeFromFinalGrade: !!k.ExcludeFromFinalGrade }));
+      slow.c[c.id] = { at: kept ? kept.at : Date.now(), system: c.system, cats, syllabus: c.syllabus };
+    }
     /* A course that fails says so on its own card and never blanks the page. A 404 only means "nothing here". */
     const failed = (x) => x.status === 'rejected' && !(x.reason && x.reason.status === 404);
     if (failed(r[0])) {
@@ -306,14 +359,69 @@ const load = async () => {
   const events = [...best.values()].sort((a, b) => a.when - b.when);
 
   await Promise.all(events.filter((e) => e.folderId).map(async (e) => {
+    const tag = e.course.id + '|' + e.folderId;
+    if (slow.done[tag] && !force) { e.done = true; e.checked = true; return; }
     try {
       e.done = list(await api(`/d2l/api/le/${le}/${e.course.id}/dropbox/folders/${e.folderId}/submissions/mysubmissions/`)).length > 0;
       e.checked = true;
+      if (e.done) slow.done[tag] = 1; else delete slow.done[tag];
     } catch (_) { /* unknown: never call it overdue on a failed check */ }
   }));
+  const live = {};
+  courses.forEach((c) => { live[c.id] = 1; });
+  Object.keys(slow.c).forEach((id) => { if (!live[id]) delete slow.c[id]; });
+  Object.keys(slow.done).forEach((k) => { if (!live[k.split('|')[0]]) delete slow.done[k]; });
+  saveSlow();
 
   courses.forEach((c) => { delete c.events; });
-  return { courses, events, now, user: String(me.Identifier || ''), api: { lp, le } };
+  return { courses, events, now, user: String(me.Identifier || ''), api: { lp, le }, requests };
+};
+
+/* When the course list changes (a new term, or a dropped course), settings for courses that are gone are
+   archived instead of carried forward or thrown away. They can be restored from the settings page. */
+const rollover = (courses) => {
+  const live = {};
+  courses.forEach((c) => { live[c.id] = 1; store.names[c.id] = c.code; });
+  const ids = {};
+  [store.schemes, store.skip, store.credits].forEach((m) => Object.keys(m).forEach((id) => { if (!live[id]) ids[id] = 1; }));
+  const gone = Object.keys(ids);
+  if (gone.length) {
+    const at = Date.now();
+    gone.forEach((id) => {
+      if (store.schemes[id]) store.archive.push({ id, code: store.names[id] || 'Course ' + id, at, scheme: store.schemes[id], credits: store.credits[id], skip: store.skip[id] });
+      delete store.schemes[id]; delete store.skip[id]; delete store.credits[id];
+    });
+    const lost = gone.filter((id) => store.archive.some((a) => a.id === id && a.at === at)).map((id) => store.names[id] || 'a course');
+    if (store.extra.length) { store.archive.push({ id: 'extra', code: 'Courses not on eLC', at, extra: store.extra }); store.extra = []; }
+    store.archive = store.archive.slice(-40);
+    if (lost.length) {
+      store.banner = 0;
+      store.notice = 'Your course list changed. Syllabus weights for ' + lost.join(', ') + ' were archived, not deleted. You can restore them under Back up or restore settings.';
+    }
+  }
+  Object.keys(store.names).forEach((id) => { if (!live[id] && !store.archive.some((a) => a.id === id)) delete store.names[id]; });
+  Object.keys(store.hidden).forEach((k) => { if (!live[k.split('|')[0]]) delete store.hidden[k]; });
+};
+
+/* Remember a fingerprint of each posted grade so a new or changed one can be flagged for a day.
+   The first time a course is seen nothing is flagged: everything would be "new". */
+const NEW_MS = 24 * 36e5;
+const markNew = (courses, now) => {
+  const print = (text) => { let n = 2166136261; for (let i = 0; i < text.length; i++) { n ^= text.charCodeAt(i); n = Math.imul(n, 16777619); } return (n >>> 0).toString(36); };
+  const t = now.getTime(), next = {};
+  courses.forEach((c) => {
+    const before = store.seen[c.id], mine = next[c.id] = {};
+    c.fresh = {};
+    const note = (id, text) => {
+      const sig = print(id + '|' + text), was = before && before[id];
+      const entry = !was ? [sig, before ? t : 0, 0] : was[0] !== sig ? [sig, t, 1] : was;
+      mine[id] = entry;
+      if (entry[1] && t - entry[1] < NEW_MS) c.fresh[id] = entry[2] ? 'changed' : 'new';
+    };
+    c.items.forEach((it) => { if (it.score || it.shown) note(it.id, it.score ? it.score.num + '/' + it.score.den : it.shown); });
+    if (c.posted) note('final', c.posted);
+  });
+  store.seen = next;
 };
 
 /* Last results, kept for this tab only and only shown back to the same signed-in user. Gone when the tab closes. */
@@ -364,7 +472,7 @@ const syllabusText = async (c) => {
   let safe = url;
   try { safe = encodeURI(decodeURI(url)); } catch (_) { safe = encodeURI(url); }
   const ext = (url.split('?')[0].split('.').pop() || '').toLowerCase();
-  const res = await readOnly(safe);
+  const res = await readOnly(safe, null, 30000);
   if (!res.ok) throw new Error('Could not open the syllabus file.');
   let text;
   if (ext === 'pdf') {
@@ -558,7 +666,9 @@ const courseCard = (c) => {
       h('span', { class: 'v' }, input, p.weight ? trim(p.weight) + (p.dyn ? ' pts' : unit) : 'rule only', h('b', null, p.score == null ? '–' : one(p.score * 100))));
   });
 
+  const newCount = Object.keys(c.fresh || {}).length;
   const lines = [];
+  if ((c.fresh || {}).final) lines.push(h('p', { class: 'hint good' }, 'Your final grade was just posted.'));
   if (c.gradeError) lines.push(h('p', { class: 'hint warn' }, c.gradeError));
   if (r.left) {
     const t = r.targets.map((x) => x.need <= 0 ? x.letter + ' is locked in' : x.letter + ' needs ' + Math.ceil(x.need) + '%');
@@ -584,14 +694,15 @@ const courseCard = (c) => {
   const posted = shown.length ? shown.map((it) => {
     const off = skip.indexOf(it.id) !== -1;
     const cells = it.score ? [trim(it.score.num) + ' / ' + trim(it.score.den), h('b', null, one(it.score.num / it.score.den * 100))] : [h('b', null, it.shown)];
-    return h('div', { class: 'item' + (off ? ' off' : '') }, h('span', { class: 'n', title: it.name }, it.name),
+    const flag = (c.fresh || {})[it.id];
+    return h('div', { class: 'item' + (off ? ' off' : '') }, h('span', { class: 'n', title: it.name }, it.name, flag && h('span', { class: 'pill' }, flag === 'changed' ? 'Updated' : 'New')),
       h('span', { class: 'v' }, cells, it.score && h('button', { type: 'button', class: 'mini', onclick: () => toggleSkip(it.id) }, off ? 'Include' : 'Exclude')));
   }) : h('div', { class: 'empty' }, 'No grades posted yet.');
 
   const details = h('details', { open: openCards.has(c.id) },
     h('summary', null,
       h('span', { class: 'dot', style: 'background:' + c.color }),
-      h('div', { class: 'main' }, h('div', { class: 'title' }, c.code), c.title && h('div', { class: 'meta' }, c.title)),
+      h('div', { class: 'main' }, h('div', { class: 'title' }, c.code, newCount > 0 && h('span', { class: 'pill' }, newCount + ' new')), c.title && h('div', { class: 'meta' }, c.title)),
       h('div', null, h('div', { class: 'pct', style: 'color:' + c.color }, r.pct == null ? '–' : ranged ? Math.round(Math.min(r.pct, alt.pct) * 10) / 10 + '–' + one(Math.max(r.pct, alt.pct)) : one(r.pct)),
         h('div', { class: 'tag' }, r.pct == null ? shown.length + ' items' : (ranged && alt.letter !== r.letter ? r.letter + ' to ' + alt.letter : r.letter) + ' · ' + (auto ? 'Estimate' : 'Syllabus'))),
       h('span', { class: 'chev', 'aria-hidden': 'true' }, '›')),
@@ -666,6 +777,8 @@ const render = () => {
   if (overdue.length) bits.push(overdue.length + ' overdue');
   if (nToday) bits.push(nToday + ' due today');
   if (nWeek) bits.push(nWeek + ' due this week');
+  const nNew = courses.reduce((n, c) => n + Object.keys(c.fresh || {}).length, 0);
+  if (nNew) bits.push(nNew + (nNew === 1 ? ' new grade' : ' new grades'));
   summary.textContent = (bits.length ? bits.join(', ') : 'Nothing due. Enjoy it.') + (status ? ' \u00b7 ' + status : '');
 
   const upcoming = h('section', null, h('h2', null, 'Upcoming'));
@@ -684,6 +797,10 @@ const render = () => {
   if (noDates.length) upcoming.append(h('p', { class: 'note' }, 'Could not load due dates for ' + noDates.join(', ') + '. Press Refresh to try again.'));
 
   const grades = h('section', null, h('h2', null, 'Grades'));
+  if (store.notice) {
+    grades.append(h('div', { class: 'card pad' }, h('p', { style: 'color:var(--text)' }, store.notice),
+      h('div', { class: 'actions' }, h('button', { type: 'button', class: 'primary', onclick: () => { store.notice = ''; save(); render(); } }, 'OK'))));
+  }
   const estimates = courses.filter((c) => c.items.length && schemeFor(c).source === 'auto').length;
   if (estimates && !store.banner) {
     grades.append(h('div', { class: 'card pad' },
@@ -950,7 +1067,7 @@ const renderSetup = () => {
 
 /* A description of how each gradebook is built, with no names, ids or scores, for reporting a problem. */
 const debugInfo = () => JSON.stringify({
-  dawgboard: VERSION, channel: CHANNEL, api: data.api, browser: navigator.userAgent,
+  dawgboard: VERSION, channel: CHANNEL, api: data.api, requests: data.requests, browser: navigator.userAgent,
   saved: { schemes: Object.keys(store.schemes).length, excluded: Object.keys(store.skip).length, extraCourses: store.extra.length },
   events: data.events.reduce((n, e) => { n[e.kind] = (n[e.kind] || 0) + 1; return n; }, {}),
   courses: data.courses.map((c, i) => {
@@ -1019,30 +1136,50 @@ const renderSettings = () => {
     h('div', { class: 'card pad' },
       h('p', null, 'Your syllabus weights, excluded grades, hidden items and credit hours live in this browser only. A backup lets you move them to another computer or keep a copy. It holds settings, not your grades.'),
       h('div', { class: 'actions' },
-        h('button', { type: 'button', onclick: () => { st.box = JSON.stringify({ dawgboard: 1, backup: store }, null, 1); redraw('Backup ready. Copy it somewhere safe.'); } }, 'Create backup'),
+        h('button', { type: 'button', onclick: () => { st.box = JSON.stringify({ dawgboard: 1, backup: Object.assign({}, store, { seen: undefined, notice: undefined }) }, null, 1); redraw('Backup ready. Copy it somewhere safe.'); } }, 'Create backup'),
         h('button', { type: 'button', onclick: copy }, 'Copy box'),
         h('button', { type: 'button', class: 'primary', onclick: restore }, 'Restore from box'),
         h('button', { type: 'button', onclick: () => { st.box = debugInfo(); redraw('Debug info ready. It describes how your gradebooks are built, with no names or scores. Send it to whoever is helping you.'); } }, 'Create debug info')),
       h('div', { style: 'margin-top:12px' }, box),
-      st.msg && h('p', { class: 'msg', role: 'status' }, st.msg))));
+      st.msg && h('p', { class: 'msg', role: 'status' }, st.msg)),
+    store.archive.length ? h('div', { class: 'card pad' },
+      h('p', { class: 'lead' }, 'Archived courses'),
+      h('p', null, 'Weights from courses that left your course list. Restore works while that course is on your list again.'),
+      store.archive.map((a, i) => {
+        const current = !!data && (a.id === 'extra' || data.courses.some((c) => c.id === a.id));
+        return h('div', { class: 'rv', style: 'margin-top:10px' },
+          h('span', null, a.code + ' · archived ' + new Date(a.at).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })),
+          h('span', null,
+            h('button', { type: 'button', class: 'mini', disabled: !current, onclick: () => {
+              if (a.id === 'extra') store.extra = a.extra || [];
+              else { try { store.schemes[a.id] = E.validate(a.scheme); } catch (_) { return redraw('Those weights could not be restored.'); }
+                if (a.credits != null) store.credits[a.id] = a.credits;
+                if (a.skip) store.skip[a.id] = a.skip; }
+              store.archive.splice(i, 1); save(); redraw('Restored ' + a.code + '.');
+            } }, 'Restore'),
+            h('button', { type: 'button', class: 'mini danger', onclick: () => { store.archive.splice(i, 1); save(); redraw('Removed ' + a.code + ' from the archive.'); } }, 'Delete')));
+      })) : null));
 };
 
 /* ---------- shell ---------- */
 
-const refresh = async () => {
+const refresh = async (force) => {
   editing = null; settings = null; setup = null; status = '';
   summary.textContent = '';
   body.replaceChildren(h('div', { class: 'state' }, h('div', { class: 'spinner' }), 'Fetching your courses'));
   const idle = () => !editing && !settings && !setup;
-  let shown = false;
+  let shown = false, me = null;
   try {
     /* Show the last results at once, but only to the same signed-in person, then refresh behind them. */
-    const me = await api(`/d2l/api/lp/${PIN.lp}/users/whoami`);
+    me = await api(`/d2l/api/lp/${PIN.lp}/users/whoami`);
     const cached = getCache(String(me.Identifier || ''));
     if (cached) { data = cached; status = 'Updating…'; shown = true; render(); }
   } catch (_) { /* the full load below reports the real problem */ }
   try {
-    const fresh = await load();
+    const fresh = await load(me, force === true);
+    rollover(fresh.courses);
+    markNew(fresh.courses, fresh.now);
+    save();
     putCache(fresh);
     data = fresh; status = '';
     if (idle()) render();
@@ -1087,7 +1224,7 @@ root.append(h('div', { class: 'wrap', role: 'dialog', 'aria-label': 'Dawgboard' 
         h('div', { class: 'date' }, new Date().toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })),
         h('h1', null, 'Dawgboard'), summary),
       h('div', { class: 'actions' },
-        h('button', { type: 'button', onclick: refresh }, 'Refresh'),
+        h('button', { type: 'button', title: 'Ask eLC for everything again', onclick: () => refresh(true) }, 'Refresh'),
         h('button', { type: 'button', onclick: close }, 'Done'))),
     body)));
 document.documentElement.style.overflow = 'hidden';

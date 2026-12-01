@@ -54,15 +54,17 @@ const routes = [
   [/\/calendar\/events\/myEvents\//, { Objects: [] }],
 ];
 
-const until = async (root, text) => { for (let i = 0; i < 300 && root.textContent.indexOf(text) === -1; i++) await new Promise((r) => setImmediate(r)); };
+/* Waits up to three seconds, long enough for the one retry Dawgboard allows itself. */
+const until = async (root, text) => { const t = Date.now(); while (Date.now() - t < 3000 && root.textContent.indexOf(text) === -1) await new Promise((r) => setTimeout(r, 5)); };
 
 const boot = async (config = {}) => {
   const calls = [];
   const session = config.session || {};
   const body = new El('body');
-  const saved = {};
+  const saved = config.local || {};
+  let flaky = config.flaky ? 1 : 0;
   const context = {
-    console, URL, TextDecoder, setTimeout,
+    console, URL, TextDecoder, setTimeout, clearTimeout, AbortController,
     location: new URL(ORIGIN + '/d2l/home'),
     navigator: { clipboard: { writeText: async () => {} } },
     localStorage: { getItem: (k) => (k in saved ? saved[k] : null), setItem: (k, v) => { saved[k] = String(v); }, removeItem: (k) => { delete saved[k]; } },
@@ -80,6 +82,8 @@ const boot = async (config = {}) => {
       if (config.offline && /myenrollments/.test(u.pathname)) return { ok: false, status: 500, json: async () => ({}) };
       const hit = routes.find((r) => r[0].test(u.pathname));
       let bodyOut = hit ? JSON.parse(JSON.stringify(hit[1])) : null;
+      if (config.enrol && /myenrollments/.test(u.pathname)) bodyOut = { Items: config.enrol, PagingInfo: { HasMoreItems: false } };
+      if (flaky && /\/101\/grades\/values\/myGradeValues\/$/.test(u.pathname)) { flaky = 0; return { ok: false, status: 503, json: async () => ({}) }; }
       if (config.zero && /\/101\/grades\/values\/myGradeValues\/$/.test(u.pathname)) {
         bodyOut.push({ GradeObjectIdentifier: '2', GradeObjectType: 1, GradeObjectName: 'Exam 2', PointsNumerator: 0, PointsDenominator: 100, DisplayedGrade: '0 %' });
       }
@@ -88,7 +92,9 @@ const boot = async (config = {}) => {
   };
   vm.runInNewContext(bundle, context);
   const root = body.children[0].shadowRoot;
-  for (let i = 0; i < 200 && root.textContent.indexOf('Semester GPA') === -1; i++) await new Promise((r) => setImmediate(r));
+  await until(root, 'Semester GPA');
+  if (!config.offline) await until(root, 'Dawgboard ' + ui.match(/const VERSION = '([^']+)'/)[1]);
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
   return { root, calls, saved, session };
 };
 
@@ -126,7 +132,7 @@ test('settings backup round-trips and a bad paste changes nothing', async () => 
 
   type('{"101": {"unit": "pct", "parts": [{"name": "Exams", "weight": 100, "items": ["1", "2"], "count": 2}]}, "102": {"parts": []}}');
   button('Restore from box').click();
-  assert.strictEqual(saved['dawgboard:v1'], undefined, 'a bundle with one bad course must not be saved');
+  assert.deepStrictEqual(JSON.parse(saved['dawgboard:v1']).schemes, {}, 'a bundle with one bad course must not be saved');
 
   type('{"101": {"unit": "pct", "parts": [{"name": "Exams", "weight": 100, "items": ["1", "2"], "count": 2}]}}');
   button('Restore from box').click();
@@ -170,7 +176,7 @@ test('one-paste setup: prompt has no scores, review flags gaps, save stores weig
   assert.ok(text.indexOf('Weights total 90%, not 100%.') !== -1);
   assert.ok(text.indexOf('The AI left this course out.') !== -1);
   assert.ok(text.indexOf('4 credit hours') !== -1);
-  assert.strictEqual(saved['dawgboard:v1'], undefined, 'nothing is saved before the review is accepted');
+  assert.deepStrictEqual(JSON.parse(saved['dawgboard:v1']).schemes, {}, 'nothing is saved before the review is accepted');
 
   button('Save 1 course').click();
   const stored = JSON.parse(saved['dawgboard:v1']);
@@ -242,4 +248,63 @@ test('review shows each quoted source and rule, and saved rules appear on the co
   text = root.textContent;
   assert.ok(text.indexOf('Rule: Final replaces your lowest score in Exams if it is higher.') !== -1, 'rule missing from the course card');
   assert.ok(text.indexOf('Based on only 30% of the course so far') === -1 && text.indexOf('(50% graded)') !== -1);
+});
+
+test('a second open asks eLC for much less, and Refresh asks for everything again', async () => {
+  const first = await boot();
+  const second = await boot({ local: first.saved });
+  const paths = (run) => run.calls.map((c) => new URL(c.url).pathname);
+  assert.ok(second.calls.length <= first.calls.length - 6, first.calls.length + ' then ' + second.calls.length);
+  ['/d2l/api/versions/', '/grades/categories/', '/grades/setup/', '/content/toc'].forEach((part) => {
+    assert.ok(paths(first).some((x) => x.indexOf(part) !== -1), part + ' should be asked for the first time');
+    assert.ok(!paths(second).some((x) => x.indexOf(part) !== -1), part + ' should come from the saved copy');
+  });
+  assert.strictEqual(paths(second).filter((x) => /whoami/.test(x)).length, 1);
+  assert.ok(second.root.textContent.indexOf('90%') !== -1 && second.root.textContent.indexOf('Lab Report 3') !== -1);
+  const before = second.calls.length;
+  all(second.root, (e) => e.tagName === 'button' && e.textContent === 'Refresh')[0].click();
+  await until(second.root, 'Fetching your courses');
+  await until(second.root, 'Semester GPA');
+  for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
+  assert.ok(paths(second).slice(before).some((x) => x.indexOf('/grades/categories/') !== -1), 'Refresh should bypass the saved copy');
+});
+
+test('one failed request is retried once and the page still loads', async () => {
+  const { root, calls } = await boot({ flaky: true });
+  assert.ok(root.textContent.indexOf('90%') !== -1);
+  assert.strictEqual(calls.filter((c) => /\/101\/grades\/values\//.test(c.url)).length, 2);
+});
+
+test('a grade posted since the last visit is flagged, and nothing is flagged on a first visit', async () => {
+  const first = await boot();
+  assert.ok(first.root.textContent.indexOf('new grade') === -1 && all(first.root, (e) => hasClass(e, 'pill')).length === 0);
+  const second = await boot({ local: first.saved, zero: true });
+  const text = second.root.textContent;
+  assert.ok(text.indexOf('1 new grade') !== -1, 'summary should count the new grade');
+  assert.deepStrictEqual(all(second.root, (e) => hasClass(e, 'pill')).map((e) => e.textContent), ['1 new', 'New']);
+  assert.strictEqual(JSON.parse(second.saved['dawgboard:v1']).seen['101']['2'].length, 3);
+  assert.ok(second.saved['dawgboard:v1'].indexOf('"0/100"') === -1 && second.saved['dawgboard:v1'].indexOf('90/100') === -1, 'only fingerprints are stored');
+});
+
+test('settings for a course that left the list are archived with a notice, and can be found again', async () => {
+  const old = { schemes: { 999: { unit: 'pct', parts: [{ name: 'Everything', weight: 100 }] } }, credits: { 999: 4 }, names: { 999: 'OLD 1000' },
+    extra: [{ name: 'Elsewhere', letter: 'A', credits: 3 }], banner: 1 };
+  const { root, saved } = await boot({ local: { 'dawgboard:v1': JSON.stringify(old) } });
+  const stored = JSON.parse(saved['dawgboard:v1']);
+  assert.deepStrictEqual(stored.schemes, {});
+  assert.deepStrictEqual(stored.archive.map((a) => a.id), ['999', 'extra']);
+  assert.strictEqual(stored.archive[0].credits, 4);
+  assert.strictEqual(stored.banner, 0, 'the setup banner should come back for the new courses');
+  assert.ok(root.textContent.indexOf('Syllabus weights for OLD 1000 were archived, not deleted.') !== -1);
+  all(root, (e) => e.tagName === 'button' && e.textContent === 'Back up or restore settings').pop().click();
+  assert.ok(root.textContent.indexOf('Archived courses') !== -1 && root.textContent.indexOf('OLD 1000') !== -1);
+});
+
+test('between terms it shows the term that just ended, not every old course', async () => {
+  const done = (id, name, endedDaysAgo) => ({ OrgUnit: { Id: id, Name: name }, Access: { IsActive: true, CanAccess: true, StartDate: iso(-400 * day), EndDate: iso(-endedDaysAgo * day) } });
+  const forever = { OrgUnit: { Id: 500, Name: 'Staff Trainings' }, Access: { IsActive: true, CanAccess: true, StartDate: null, EndDate: null } };
+  const { root } = await boot({ enrol: [done(101, 'BIOL1107 Principles of Biology Fall 2026 11111', 5), done(102, 'XLS HIST2111 American History Fall 2026', 6),
+    done(300, 'CHEM1211 Chemistry Spring 2026', 220), forever] });
+  const titles = all(root, (e) => e.tagName === 'details').map((d) => all(d, (e) => hasClass(e, 'title'))[0].textContent);
+  assert.deepStrictEqual(titles, ['Semester GPA', 'BIOL 1107', 'HIST 2111']);
 });
