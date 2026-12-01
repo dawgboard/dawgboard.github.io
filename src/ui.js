@@ -1,6 +1,6 @@
 /* Dawgboard interface. Bundled after engine.js inside one function by build.py.
    Runs in a signed-in Brightspace (eLC) tab. Reads only; nothing leaves the browser. */
-const VERSION = '2.4.0';
+const VERSION = '2.5.0';
 const CHANNEL = 'stable';
 const ROOT_ID = 'dawgboard-root';
 const existing = document.getElementById(ROOT_ID);
@@ -8,7 +8,7 @@ if (existing) { if (existing.__close) existing.__close(); else existing.remove()
 
 const E = DawgEngine;
 const SEEDS = /*SEEDS*/{};
-const COLORS = ['#007AFF', '#FF9500', '#34C759', '#AF52DE', '#FF2D55', '#30B0C7', '#5856D6', '#FFCC00'];
+const COLORS = ['var(--c1)', 'var(--c2)', 'var(--c3)', 'var(--c4)', 'var(--c5)', 'var(--c6)'];
 const DAYS_AHEAD = 45, DAYS_BACK = 21;
 /* API versions this was tested against. Used when the site still supports them.
    le must be 1.82 or later: older versions refuse students their own assignment submissions. */
@@ -25,16 +25,18 @@ const CSS = `
   :host { all: initial; }
   * { box-sizing: border-box; }
   .wrap {
-    --bg: rgba(242,242,247,.88); --card: #fff; --text: #1c1c1e; --sub: #8e8e93;
-    --sep: rgba(60,60,67,.12); --fill: rgba(120,120,128,.12); --blue: #007AFF; --green: #34C759; --red: #FF3B30;
+    --bg: rgba(246,246,248,.5); --card: rgba(255,255,255,.66); --edge: rgba(255,255,255,.75); --text: #111113; --sub: #5d5d63;
+    --c1: #BA0C2F; --c2: #111113; --c3: #8A8D8F; --c4: #554F47; --c5: #7A0019; --c6: #B5B8BA;
+    --sep: rgba(60,60,67,.12); --fill: rgba(120,120,128,.12); --blue: #BA0C2F; --green: #1E8E3E; --red: #BA0C2F;
     position: fixed; inset: 0; z-index: 2147483000; overflow-y: auto;
-    background: var(--bg); -webkit-backdrop-filter: saturate(180%) blur(28px); backdrop-filter: saturate(180%) blur(28px);
+    background: var(--bg); -webkit-backdrop-filter: saturate(170%) blur(44px); backdrop-filter: saturate(170%) blur(44px);
     color: var(--text); font: 15px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
     -webkit-font-smoothing: antialiased; animation: fade .2s ease-out;
   }
   @media (prefers-color-scheme: dark) {
-    .wrap { --bg: rgba(0,0,0,.82); --card: #1c1c1e; --text: #fff; --sub: #98989f; --sep: rgba(84,84,88,.55);
-            --fill: rgba(120,120,128,.24); --blue: #0A84FF; --green: #30D158; --red: #FF453A; }
+    .wrap { --bg: rgba(10,10,12,.46); --card: rgba(30,30,33,.6); --edge: rgba(255,255,255,.16); --text: #fff; --sub: #c9c9ce; --sep: rgba(120,120,126,.5);
+            --c1: #F0344F; --c2: #FFFFFF; --c3: #9EA2A2; --c4: #D6D2C4; --c5: #FF8A9B; --c6: #6F7377;
+            --fill: rgba(120,120,128,.24); --blue: #F0344F; --green: #30D158; --red: #F0344F; }
   }
   @keyframes fade { from { opacity: 0 } to { opacity: 1 } }
   @keyframes rise { from { opacity: 0; transform: translateY(10px) } to { opacity: 1; transform: none } }
@@ -42,11 +44,12 @@ const CSS = `
   .sheet { max-width: 1040px; margin: 0 auto; padding: 44px 24px 64px; animation: rise .28s ease-out; }
   .top { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 28px; }
   .date { color: var(--sub); font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
-  h1 { font-size: 34px; line-height: 1.1; font-weight: 700; letter-spacing: -.02em; margin: 2px 0 6px; }
+  h1 { font-size: 34px; line-height: 1.1; font-weight: 700; letter-spacing: -.02em; margin: 2px 0 10px; }
+  h1::after { content: ""; display: block; width: 44px; height: 4px; border-radius: 2px; background: var(--blue); margin-top: 8px; }
   .summary { color: var(--sub); font-size: 15px; }
   .actions { display: flex; gap: 8px; flex-wrap: wrap; }
   button { font: inherit; cursor: pointer; border: 0; border-radius: 999px; padding: 7px 14px; font-weight: 600;
-           background: var(--fill); color: var(--blue); }
+           background: var(--fill); color: var(--text); }
   button.primary { background: var(--blue); color: #fff; }
   button.danger { color: var(--red); }
   button.mini { padding: 2px 9px; font-size: 12px; margin-left: 8px; }
@@ -59,7 +62,7 @@ const CSS = `
   h3 { font-size: 13px; font-weight: 600; color: var(--sub); text-transform: uppercase; letter-spacing: .04em; margin: 18px 16px 7px; }
   h3.alert { color: var(--red); }
   section > h3:first-of-type { margin-top: 0; }
-  .card { background: var(--card); border-radius: 14px; overflow: hidden; }
+  .card { background: var(--card); border-radius: 16px; overflow: hidden; border: 1px solid var(--edge); box-shadow: 0 8px 30px rgba(0,0,0,.12); }
   .card + .card { margin-top: 12px; }
   .row { display: flex; align-items: center; gap: 12px; padding: 11px 16px; color: inherit; text-decoration: none; position: relative; }
   .row + .row::before { content: ""; position: absolute; top: 0; left: 32px; right: 0; border-top: 1px solid var(--sep); }
@@ -72,7 +75,7 @@ const CSS = `
   .when { text-align: right; flex: none; font-variant-numeric: tabular-nums; }
   .when .t { font-weight: 600; }
   .when .r { color: var(--sub); font-size: 13px; margin-top: 1px; }
-  .soon .when .r, .late .when .r { color: var(--red); font-weight: 600; }
+  .soon .when .r, .late .when .r { color: var(--red); font-weight: 700; }
   .done .title { color: var(--sub); }
   .done .when .r { color: var(--green); font-weight: 600; }
   details > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 12px; padding: 14px 16px; }
@@ -95,12 +98,13 @@ const CSS = `
   .hint a { color: var(--blue); text-decoration: none; font-weight: 600; }
   .tools { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; padding: 8px 16px 8px 38px; }
   .tools a { color: var(--blue); text-decoration: none; font-weight: 600; font-size: 14px; padding: 7px 6px; }
+  input::placeholder, textarea::placeholder { color: var(--sub); opacity: .8; }
   input, select, textarea { font: inherit; color: var(--text); background: var(--fill); border: 0; border-radius: 9px; padding: 7px 10px; min-width: 0; }
   input.wi { width: 96px; padding: 3px 8px; font-size: 13px; text-align: right; margin-right: 10px; }
   input.cr { width: 58px; padding: 3px 8px; font-size: 13px; text-align: right; margin-left: 10px; }
   input.nm { width: 130px; padding: 3px 8px; font-size: 14px; }
   select.lt { padding: 3px 6px; font-size: 13px; }
-  .gpa .pct { color: var(--text); }
+  .gpa .pct { color: var(--blue); }
   textarea { width: 100%; min-height: 150px; resize: vertical; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
   .pad { padding: 16px; }
   .pad p { margin: 0 0 12px; color: var(--sub); font-size: 14px; }
