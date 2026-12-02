@@ -1,6 +1,6 @@
 /* Dawgboard interface. Bundled after engine.js inside one function by build.py.
    Runs in a signed-in Brightspace (eLC) tab. Reads only; nothing leaves the browser. */
-const VERSION = '2.5.3';
+const VERSION = '2.6.0';
 const CHANNEL = 'stable';
 const ROOT_ID = 'dawgboard-root';
 const existing = document.getElementById(ROOT_ID);
@@ -27,18 +27,19 @@ const CSS = `
   :host { all: initial; }
   * { box-sizing: border-box; }
   .wrap {
-    --bg: rgba(242,242,247,.88); --card: rgba(255,255,255,.66); --edge: rgba(255,255,255,.75); --text: #111113; --sub: #5d5d63;
-    --c1: #2F6FC4; --c2: #3B8F4B; --c3: #B8931F; --c4: #7652B8; --c5: #C06A1F; --c6: #2E8F90; --later: #C9A227;
-    --sep: rgba(60,60,67,.12); --fill: rgba(120,120,128,.12); --blue: #BA0C2F; --green: #1E8E3E; --red: #BA0C2F;
+    --bg: rgba(242,242,247,.88); --card: rgba(255,255,255,.66); --edge: rgba(255,255,255,.75); --text: #111113; --sub: #5a5a60;
+    --c1: #2F6FC4; --c2: #3B8F4B; --c3: #A8851A; --c4: #7652B8; --c5: #C06A1F; --c6: #2E8F90; --later: #C9A227;
+    --sep: rgba(60,60,67,.12); --fill: rgba(120,120,128,.12); --blue: #BA0C2F; --green: #197A34; --red: #BA0C2F; --alert: #BA0C2F; --solid: #BA0C2F;
     position: fixed; inset: 0; z-index: 2147483000; overflow-y: auto;
     background: var(--bg); -webkit-backdrop-filter: saturate(180%) blur(28px); backdrop-filter: saturate(180%) blur(28px);
     color: var(--text); font: 15px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
     -webkit-font-smoothing: antialiased; animation: fade .2s ease-out;
   }
+  .wrap:focus { outline: none; }
   @media (prefers-color-scheme: dark) {
     .wrap { --bg: rgba(0,0,0,.82); --card: rgba(8,8,10,.84); --edge: rgba(255,255,255,.16); --text: #fff; --sub: #c9c9ce; --sep: rgba(120,120,126,.5);
             --c1: #5B8FDB; --c2: #5FAE6B; --c3: #D9B84A; --c4: #9A7BD1; --c5: #D98B4A; --c6: #4FAFB0; --later: #E3BC3F;
-            --fill: rgba(120,120,128,.24); --blue: #F0344F; --green: #30D158; --red: #F0344F; }
+            --fill: rgba(120,120,128,.24); --blue: #F0344F; --green: #30D158; --red: #F0344F; --alert: #FF6B7F; --solid: #E02A45; }
   }
   @keyframes fade { from { opacity: 0 } to { opacity: 1 } }
   @keyframes rise { from { opacity: 0; transform: translateY(10px) } to { opacity: 1; transform: none } }
@@ -52,7 +53,7 @@ const CSS = `
   .actions { display: flex; gap: 8px; flex-wrap: wrap; }
   button { font: inherit; cursor: pointer; border: 0; border-radius: 999px; padding: 7px 14px; font-weight: 600;
            background: var(--fill); color: var(--text); }
-  button.primary { background: var(--blue); color: #fff; }
+  button.primary { background: var(--solid); color: #fff; }
   button.danger { color: var(--red); }
   button.mini { padding: 2px 9px; font-size: 12px; margin-left: 8px; }
   button:hover { filter: brightness(.96); }
@@ -62,7 +63,7 @@ const CSS = `
   @media (max-width: 820px) { .grid { grid-template-columns: minmax(0, 1fr); } h1 { font-size: 30px; } }
   h2 { font-size: 22px; font-weight: 700; letter-spacing: -.01em; margin: 0 0 12px; }
   h3 { font-size: 13px; font-weight: 600; color: var(--sub); text-transform: uppercase; letter-spacing: .04em; margin: 18px 16px 7px; }
-  h3.alert { color: var(--red); }
+  h3.alert { color: var(--alert); }
   section > h3:first-of-type { margin-top: 0; }
   .card { background: var(--card); border-radius: 16px; overflow: hidden; border: 1px solid var(--edge); box-shadow: 0 8px 30px rgba(0,0,0,.12); }
   .card + .card { margin-top: 12px; }
@@ -84,7 +85,7 @@ const CSS = `
   details > summary::-webkit-details-marker { display: none; }
   .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
   .pct { font-size: 24px; font-weight: 700; letter-spacing: -.02em; font-variant-numeric: tabular-nums; line-height: 1; text-align: right; }
-  .tag { color: var(--sub); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; text-align: right; margin-top: 3px; }
+  .tag { color: var(--sub); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; text-align: right; margin-top: 3px; }
   .chev { color: var(--sub); font-size: 18px; transition: transform .18s ease; flex: none; }
   details[open] .chev { transform: rotate(90deg); }
   .items { border-top: 1px solid var(--sep); padding: 4px 0 6px; }
@@ -134,8 +135,8 @@ const CSS = `
   .chk input { width: 18px; height: 18px; accent-color: var(--blue); }
   .pad .warn { color: var(--red); font-weight: 600; }
   .pad .lead { color: var(--text); font-weight: 600; font-size: 17px; margin-bottom: 4px; }
-  .pill { display: inline-block; margin-left: 8px; padding: 1px 7px; border-radius: 999px; background: var(--blue); color: #fff;
-          font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; vertical-align: 1px; }
+  .pill { display: inline-block; margin-left: 8px; padding: 1px 7px; border-radius: 999px; background: var(--solid); color: #fff;
+          font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; vertical-align: 1px; }
   .msg { font-size: 13px; font-weight: 600; margin: 10px 0 0; color: var(--text); }
   .empty { padding: 22px 16px; color: var(--sub); text-align: center; }
   .note { color: var(--sub); font-size: 12px; margin: 12px 16px 0; }
@@ -646,6 +647,8 @@ const courseCard = (c) => {
   c.letterAlt = isLetter(c.posted) || !ranged ? c.letter : (alt.projected ? alt.projected.letter : alt.letter);
   const unit = r.unit === 'pts' ? ' pts' : '%';
   const auto = scheme.source === 'auto';
+  /* eLC's own course grade, when the instructor has released one, checked against ours. What-if scores are left out. */
+  const gap = c.posted ? E.disagree(c.posted, ranged ? [r, alt] : [r], 1) : null;
   const toggleSkip = (id) => {
     const set = new Set(store.skip[c.id] || []);
     if (set.has(id)) set.delete(id); else set.add(id);
@@ -690,7 +693,10 @@ const courseCard = (c) => {
     h('button', { type: 'button', class: 'mini', onclick: () => toggleSkip(z.id) }, 'Exclude'))));
   if (scheme.notes) lines.push(h('p', { class: 'hint' }, scheme.notes));
   if (r.unassigned.length) lines.push(h('p', { class: 'hint' }, 'Not counted: ' + r.unassigned.map((u) => u.name).join(', ')));
-  if (c.posted) lines.push(h('p', { class: 'hint good' }, 'Posted by your instructor: ' + c.posted));
+  if (gap) {
+    lines.unshift(h('p', { class: 'hint warn' }, 'eLC shows ' + c.posted + ' as your course grade, but ' + (auto ? 'this estimate gives ' : 'your syllabus weights give ') + one(r.pct) + ' (' + r.letter + '). '
+      + (auto ? 'Set up syllabus weights to see which is right.' : 'Check Edit weights against the syllabus, or ask your instructor which is right.')));
+  } else if (c.posted) lines.push(h('p', { class: 'hint good' }, 'Posted by your instructor: ' + c.posted + (r.pct == null ? '' : '. That matches.')));
 
   const shown = c.items.filter((it) => it.score || it.shown);
   const posted = shown.length ? shown.map((it) => {
@@ -704,7 +710,7 @@ const courseCard = (c) => {
   const details = h('details', { open: openCards.has(c.id) },
     h('summary', null,
       h('span', { class: 'dot', style: 'background:' + c.color }),
-      h('div', { class: 'main' }, h('div', { class: 'title' }, c.code, newCount > 0 && h('span', { class: 'pill' }, newCount + ' new')), c.title && h('div', { class: 'meta' }, c.title)),
+      h('div', { class: 'main' }, h('div', { class: 'title' }, c.code, newCount > 0 && h('span', { class: 'pill' }, newCount + ' new'), gap && h('span', { class: 'pill' }, 'Check')), c.title && h('div', { class: 'meta' }, c.title)),
       h('div', null, h('div', { class: 'pct', style: 'color:' + c.color }, r.pct == null ? '–' : ranged ? Math.round(Math.min(r.pct, alt.pct) * 10) / 10 + '–' + one(Math.max(r.pct, alt.pct)) : one(r.pct)),
         h('div', { class: 'tag' }, r.pct == null ? shown.length + ' items' : (ranged && alt.letter !== r.letter ? r.letter + ' to ' + alt.letter : r.letter) + ' · ' + (auto ? 'Estimate' : 'Syllabus'))),
       h('span', { class: 'chev', 'aria-hidden': 'true' }, '›')),
@@ -1206,20 +1212,34 @@ try {
 }
 
 const prevOverflow = document.documentElement.style.overflow;
+/* While Dawgboard is open the keyboard stays inside it: Tab cycles through its own controls, the eLC page
+   behind is switched off for keyboards and screen readers, and closing puts focus back where it was. */
+const prevFocus = document.activeElement;
+const hushed = [];
+const CAN_FOCUS = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary';
 const onKey = (e) => {
+  if (e.key === 'Tab') {
+    const els = [...wrap.querySelectorAll(CAN_FOCUS)].filter((el) => el.getClientRects().length);
+    const at = els.indexOf(root.activeElement);
+    if (!els.length) { e.preventDefault(); wrap.focus(); }
+    else if (at === -1 || (e.shiftKey ? at === 0 : at === els.length - 1)) { e.preventDefault(); els[e.shiftKey ? els.length - 1 : 0].focus(); }
+    return;
+  }
   if (e.key !== 'Escape') return;
   if (editing || settings || setup) { editing = null; settings = null; setup = null; if (data) render(); } else close();
 };
 const close = () => {
   document.removeEventListener('keydown', onKey, true);
   document.documentElement.style.overflow = prevOverflow;
+  hushed.forEach((el) => { el.inert = false; });
   host.remove();
+  try { if (prevFocus && prevFocus.focus) prevFocus.focus(); } catch (_) { /* it has gone */ }
 };
 host.__close = close;
 
 const summary = h('div', { class: 'summary' });
 const body = h('div');
-root.append(h('div', { class: 'wrap', role: 'dialog', 'aria-label': 'Dawgboard' },
+const wrap = h('div', { class: 'wrap', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Dawgboard', tabindex: '-1' },
   h('div', { class: 'sheet' },
     h('div', { class: 'top' },
       h('div', null,
@@ -1228,8 +1248,11 @@ root.append(h('div', { class: 'wrap', role: 'dialog', 'aria-label': 'Dawgboard' 
       h('div', { class: 'actions' },
         h('button', { type: 'button', title: 'Ask eLC for everything again', onclick: () => refresh(true) }, 'Refresh'),
         h('button', { type: 'button', onclick: close }, 'Done'))),
-    body)));
+    body));
+root.append(wrap);
 document.documentElement.style.overflow = 'hidden';
 document.addEventListener('keydown', onKey, true);
 document.body.append(host);
+for (const el of document.body.children) if (el !== host && !el.inert) { el.inert = true; hushed.push(el); }
+wrap.focus({ preventScroll: true });
 refresh();

@@ -185,3 +185,20 @@ test('name guesses are reported, and source quotes are kept', () => {
   assert.strictEqual(E.placeOf(s, item(2, 'Exam 1', 90, 100, { catId: '9' })).why, 'category');
   near(r.share, 1);
 });
+
+test('eLC\'s posted course grade is compared with ours, and only real disagreements are flagged', () => {
+  const r = (pct, letter) => ({ pct, letter });
+  assert.deepStrictEqual(E.readPosted('87.5 %'), { pct: 87.5 });
+  near(E.readPosted('435 / 500').pct, 87);
+  assert.deepStrictEqual(E.readPosted('B+'), { letter: 'B+' });
+  assert.strictEqual(E.readPosted('W'), null);
+  assert.strictEqual(E.readPosted(''), null);
+  assert.strictEqual(E.disagree('88.4 %', [r(88, 'B')], 1), null, 'inside rounding slack');
+  assert.strictEqual(E.disagree('84 %', [r(88, 'B')], 1).kind, 'pct');
+  assert.strictEqual(E.disagree('91 %', [r(88, 'B'), r(93.8, 'A')], 1), null, 'inside the range');
+  assert.strictEqual(E.disagree('B', [r(88, 'B')], 1), null);
+  assert.strictEqual(E.disagree('A', [r(88, 'B'), r(93.8, 'A')], 1), null, 'either end of a range counts');
+  assert.deepStrictEqual(E.disagree('C+', [r(88, 'B')], 1), { kind: 'letter', theirs: 'C+' });
+  assert.strictEqual(E.disagree('S', [r(88, 'B')], 1), null, 'not a letter we can compare');
+  assert.strictEqual(E.disagree('84 %', [{ pct: null, letter: '' }], 1), null, 'nothing computed yet');
+});

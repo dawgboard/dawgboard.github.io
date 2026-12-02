@@ -254,10 +254,31 @@ const DawgEngine = (() => {
     return s;
   };
 
+  /* eLC's own course grade can be a letter ("B+"), a percentage ("87.5 %") or points ("435 / 500"). */
+  const readPosted = (text) => {
+    const t = String(text == null ? '' : text).trim();
+    const pct = t.match(/(\d+(?:\.\d+)?)\s*%/);
+    if (pct) return { pct: parseFloat(pct[1]) };
+    const frac = t.match(/(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)/);
+    if (frac && parseFloat(frac[2]) > 0) return { pct: parseFloat(frac[1]) / parseFloat(frac[2]) * 100 };
+    const letter = t.match(/^[A-F][+-]?(?![A-Za-z])/);
+    return letter ? { letter: letter[0] } : null;
+  };
+  /* Does eLC's posted course grade disagree with our results? Pass more than one result when the standing is a
+     range. Null when they agree or cannot be compared (nothing computed, or a grade like S, W or I). */
+  const disagree = (posted, results, slack) => {
+    const p = readPosted(posted);
+    const rs = (results || []).filter((r) => r && r.pct != null);
+    if (!p || !rs.length) return null;
+    if (p.letter) return rs.some((r) => r.letter === p.letter) ? null : { kind: 'letter', theirs: p.letter };
+    const pcts = rs.map((r) => r.pct), by = slack == null ? 1 : slack;
+    return p.pct >= Math.min.apply(null, pcts) - by && p.pct <= Math.max.apply(null, pcts) + by ? null : { kind: 'pct', theirs: p.pct };
+  };
+
   const formatScale = (scale) => scale.map((r) => r[0] + ' ' + r[1]).join(', ');
   const parseScale = (text) => String(text).split(',').map((t) => t.trim().match(/^(\d+(?:\.\d+)?)\s+(\S+)$/))
     .filter(Boolean).map((m) => [parseFloat(m[1]), m[2]]);
 
-  return { STD, RULE_TYPES, scoreOf, buildItems, placeOf, partOf, autoScheme, compute, validate, formatScale, parseScale };
+  return { STD, RULE_TYPES, scoreOf, buildItems, placeOf, partOf, autoScheme, compute, validate, formatScale, parseScale, readPosted, disagree };
 })();
 if (typeof module !== 'undefined') module.exports = DawgEngine;
