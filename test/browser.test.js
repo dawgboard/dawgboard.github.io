@@ -99,21 +99,35 @@ before(async () => {
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   origin = 'http://127.0.0.1:' + server.address().port;
 
-  profile = fs.mkdtempSync(path.join(os.tmpdir(), 'dawgboard-chrome-'));
-  const args = ['--headless=new', '--remote-debugging-port=0', '--user-data-dir=' + profile, '--no-first-run', '--no-default-browser-check',
-    '--disable-gpu', '--window-size=1200,900', 'about:blank'];
-  if (process.env.CI) args.unshift('--no-sandbox');   /* GitHub's machines do not allow Chrome's sandbox */
-  chrome = spawn(chromePath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
-  const endpoint = await new Promise((resolve, reject) => {
-    let text = '';
-    const timer = setTimeout(() => reject(new Error('Chrome did not start: ' + text.slice(-400))), 20000);
-    chrome.stderr.on('data', (d) => {
-      text += d;
-      const m = text.match(/DevTools listening on (ws:\/\/\S+)/);
-      if (m) { clearTimeout(timer); resolve(m[1]); }
-    });
-    chrome.on('exit', (code) => { clearTimeout(timer); reject(new Error('Chrome exited with ' + code + ': ' + text.slice(-400))); });
-  });
+  /* Chrome now and then fails to come up on a shared machine, so give it three tries with a clean profile each time. */
+  let endpoint, lastError;
+  for (let attempt = 0; attempt < 3 && !endpoint; attempt++) {
+    profile = fs.mkdtempSync(path.join(os.tmpdir(), 'dawgboard-chrome-'));
+    const args = ['--headless=new', '--remote-debugging-port=0', '--user-data-dir=' + profile, '--no-first-run', '--no-default-browser-check',
+      '--disable-gpu', '--disable-extensions', '--disable-background-networking', '--window-size=1200,900', 'about:blank'];
+    /* GitHub's machines do not allow Chrome's sandbox and have little shared memory. */
+    if (process.env.CI) args.unshift('--no-sandbox', '--disable-dev-shm-usage');
+    const proc = spawn(chromePath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    try {
+      endpoint = await new Promise((resolve, reject) => {
+        let text = '';
+        const timer = setTimeout(() => reject(new Error('Chrome did not start: ' + text.slice(-400))), 20000);
+        proc.stderr.on('data', (d) => {
+          text += d;
+          const m = text.match(/DevTools listening on (ws:\/\/\S+)/);
+          if (m) { clearTimeout(timer); resolve(m[1]); }
+        });
+        proc.on('exit', (code) => { clearTimeout(timer); reject(new Error('Chrome exited with ' + code + ': ' + text.slice(-400))); });
+      });
+      chrome = proc;
+    } catch (e) {
+      lastError = e;
+      proc.removeAllListeners('exit');
+      proc.kill('SIGKILL');
+      try { fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 }); } catch (_) { /* still letting go */ }
+    }
+  }
+  if (!endpoint) throw lastError;
   ws = new WebSocket(endpoint);
   await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = () => reject(new Error('could not reach Chrome')); });
   ws.onmessage = (m) => {

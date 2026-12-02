@@ -30,7 +30,11 @@ version = re.search(r"const VERSION = '([^']+)'", ui).group(1)
 
 # Name the test files: older Node versions do not accept a folder here.
 tests = sorted(str(p) for p in (here / "test").glob("*.test.js"))
-if not tests or subprocess.run(["node", "--test", *tests], capture_output=True).returncode != 0:
+result = subprocess.run(["node", "--test", *tests], capture_output=True, text=True) if tests else None
+if result is None or result.returncode != 0:
+    # Show what failed, so a build log is enough to see why.
+    if result is not None:
+        print((result.stdout + result.stderr)[-6000:])
     sys.exit("Tests failed, so nothing was built. Run: node --test test/*.test.js")
 
 
